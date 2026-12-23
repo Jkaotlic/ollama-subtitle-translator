@@ -342,6 +342,34 @@ textarea:focus-visible,
   gap: 8px;
 }
 
+/* Series coverage & open action */
+.series-coverage {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.coverage-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.coverage-fill {
+  height: 100%;
+  background: var(--ok);
+  border-radius: 99px;
+  transition: width 220ms ease;
+}
+.coverage-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.series-open-btn {
+  width: 100%;
+}
+
 /* Badges (Vercel shots/0013: always icon + text) */
 .badge {
   display: inline-flex;
@@ -611,11 +639,115 @@ textarea:focus-visible,
   to { transform: translateX(0); opacity: 1; }
 }
 
+.drawer-panel-wide {
+  max-width: 640px;
+}
+.series-drawer-hero {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.drawer-poster {
+  width: 64px;
+  height: 94px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.season-block {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.season-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+}
+.season-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+  flex: 1;
+  text-align: left;
+}
+.episode-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+.episode-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.episode-row:last-child { border-bottom: none; }
+.ep-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.ep-info { min-width: 0; }
+.ep-title {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.ep-title:hover { color: var(--accent); }
+.ep-status { display: flex; align-items: center; }
+.ep-actions { display: flex; align-items: center; gap: 6px; }
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
 @media (max-width: 760px) {
   .grid-2 { grid-template-columns: 1fr; }
   .stages-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-shell { padding: 12px 12px 118px; }
   .search-group { max-width: none; width: 100%; }
+  .episode-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 8px;
+  }
+  .ep-status, .ep-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

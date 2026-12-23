@@ -207,3 +207,213 @@ class TestSettingsPosterAndSSE:
         assert r_bad.status_code == 400
         assert ctx.cfg.translation_style == "uncensored"
         ctx.store.close()
+
+
+class TestSeriesGroupingAndCatalog:
+    def _seed_catalog(self, ctx: AppContext, tmp_path: Path):
+        # 2 movies
+        ctx.store.upsert_library_item({
+            "resolved_path": str(tmp_path / "Films" / "MovieA.mkv"),
+            "title": "Movie A",
+            "kind": "movie",
+            "year": 2024,
+            "status": "needs_target",
+        })
+        ctx.store.upsert_library_item({
+            "resolved_path": str(tmp_path / "Films" / "MovieB.mkv"),
+            "title": "Movie B",
+            "kind": "movie",
+            "year": 2023,
+            "status": "has_target",
+        })
+
+        # Series A: MobLand (S01E01 has_target, S02E01 needs_target, S02E02 needs_target, S02E03 done)
+        sk_mobland = "g:/tv-sonarr/serials/mobland"
+        for season, ep, ep_title, st in [
+            (1, 1, "Pilot", "has_target"),
+            (2, 1, "Opening Move", "needs_target"),
+            (2, 2, "Second Act", "needs_target"),
+            (2, 3, "Finale", "done"),
+        ]:
+            ctx.store.upsert_library_item({
+                "resolved_path": str(tmp_path / f"MobLand_S{season:02d}E{ep:02d}.mkv"),
+                "title": f"MobLand · S{season:02d}E{ep:02d}",
+                "sort_title": "mobland",
+                "year": 2025,
+                "kind": "series",
+                "series_key": sk_mobland,
+                "season": season,
+                "episode": ep,
+                "episode_title": ep_title,
+                "poster_source": "sonarr",
+                "poster_id": 35,
+                "selected_sub_index": 2,
+                "status": st,
+            })
+
+        # Series B: Ted Lasso (S04E01 has_target, S04E02 no_source_subs)
+        sk_ted = "g:/tv-sonarr/serials/ted lasso"
+        for season, ep, ep_title, st in [
+            (4, 1, "Back Again", "has_target"),
+            (4, 2, "Missing Subs", "no_source_subs"),
+        ]:
+            ctx.store.upsert_library_item({
+                "resolved_path": str(tmp_path / f"TedLasso_S{season:02d}E{ep:02d}.mkv"),
+                "title": f"Ted Lasso · S{season:02d}E{ep:02d}",
+                "sort_title": "ted lasso",
+                "year": 2026,
+                "kind": "series",
+                "series_key": sk_ted,
+                "season": season,
+                "episode": ep,
+                "episode_title": ep_title,
+                "poster_source": "sonarr",
+                "poster_id": 33,
+                "status": st,
+            })
+        return sk_mobland, sk_ted
+
+    def test_library_grouped_aggregates_series_and_keeps_movies(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        sk_mobland, _ = self._seed_catalog(ctx, tmp_path)
+        client = app.test_client()
+
+        # Backwards compatible ungrouped endpoint
+        r_flat = client.get("/api/v2/library")
+        assert r_flat.status_code == 200
+        assert len(r_flat.get_json()["items"]) == 8
+
+        # Grouped catalog
+        r_grp = client.get("/api/v2/library?grouped=1")
+        assert r_grp.status_code == 200
+        data = r_grp.get_json()
+        assert data["grouped"] is True
+        assert data["counts"] == {"all": 4, "needs": 2, "movies": 2, "series": 2, "done": 2}
+        assert len(data["items"]) == 4
+
+        mob = next(x for x in data["items"] if x.get("series_key") == sk_mobland)
+        assert mob["entry_type"] == "series"
+        assert mob["title"] == "MobLand"
+        assert mob["seasons"] == [1, 2]
+        assert mob["total_episodes"] == 4
+        assert mob["done_count"] == 2
+        assert mob["needs_count"] == 2
+        assert mob["missing_count"] == 2
+        assert mob["translatable_count"] == 2
+        assert mob["status"] == "needs_target"
+        assert mob["poster_source"] == "sonarr"
+        assert mob["poster_id"] == 35
+        assert "_search_blob" not in mob
+
+        # Needs filter keeps full counts on MobLand
+        r_needs = client.get("/api/v2/library?grouped=1&status=needs")
+        assert r_needs.status_code == 200
+        needs_items = r_needs.get_json()["items"]
+        assert len(needs_items) == 2
+        mob_needs = next(x for x in needs_items if x["entry_type"] == "series")
+        assert mob_needs["total_episodes"] == 4
+        assert mob_needs["done_count"] == 2
+        assert mob_needs["missing_count"] == 2
+
+        # Kind filters
+        r_series = client.get("/api/v2/library?grouped=1&kind=series")
+        assert len(r_series.get_json()["items"]) == 2
+        r_movies = client.get("/api/v2/library?grouped=1&kind=movie")
+        assert len(r_movies.get_json()["items"]) == 2
+
+        # Search by episode code or show title
+        r_q1 = client.get("/api/v2/library?grouped=1&q=S02E01")
+        assert [x["title"] for x in r_q1.get_json()["items"]] == ["MobLand"]
+        r_q2 = client.get("/api/v2/library?grouped=1&q=mobland")
+        assert [x["title"] for x in r_q2.get_json()["items"]] == ["MobLand"]
+        ctx.store.close()
+
+    def test_series_detail_endpoint_handles_windows_key_and_seasons(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        sk_mobland, _ = self._seed_catalog(ctx, tmp_path)
+        ctx.store.set_glossary(sk_mobland, {"Harrigan": "Харриган"}, source="user")
+        client = app.test_client()
+
+        assert client.get("/api/v2/series").status_code == 400
+        assert client.get("/api/v2/series?key=nonexistent").status_code == 404
+
+        r = client.get("/api/v2/series", query_string={"key": sk_mobland})
+        assert r.status_code == 200
+        payload = r.get_json()
+        assert payload["series"]["title"] == "MobLand"
+        assert payload["series"]["total_episodes"] == 4
+        assert payload["glossary"] == {"Harrigan": "Харриган"}
+        assert [s["season"] for s in payload["seasons"]] == [1, 2]
+
+        s2 = payload["seasons"][1]
+        assert s2["total"] == 3
+        assert s2["done"] == 1
+        assert s2["missing"] == 2
+        assert s2["translatable"] == 2
+        assert [e["episode"] for e in s2["episodes"]] == [1, 2, 3]
+        assert len(payload["episodes"]) == 4
+        ctx.store.close()
+
+    def test_series_translate_missing_enqueues_in_order_and_respects_season(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        sk_mobland, _ = self._seed_catalog(ctx, tmp_path)
+        client = app.test_client()
+
+        assert client.post("/api/v2/series/translate-missing", json={}).status_code == 400
+        assert client.post("/api/v2/series/translate-missing", json={"series_key": "nope"}).status_code == 404
+        assert client.post(
+            "/api/v2/series/translate-missing",
+            json={"series_key": sk_mobland, "season": "abc"},
+        ).status_code == 400
+        assert client.post(
+            "/api/v2/series/translate-missing",
+            json={"series_key": sk_mobland, "season": True},
+        ).status_code == 400
+
+        r1 = client.post(
+            "/api/v2/series/translate-missing",
+            json={"series_key": sk_mobland, "season": 2},
+        )
+        assert r1.status_code == 202
+        body1 = r1.get_json()
+        assert body1["enqueued"] == 2
+        assert body1["skipped"] == 0
+        assert len(body1["job_ids"]) == 2
+        ctx.worker.wake.assert_called_once()
+
+        # Verify order (S02E01 before S02E02)
+        jobs = [ctx.store.get_job(jid) for jid in body1["job_ids"]]
+        assert "S02E01" in jobs[0]["source_path"]
+        assert "S02E02" in jobs[1]["source_path"]
+
+        # Calling again while jobs are active skips both
+        r2 = client.post(
+            "/api/v2/series/translate-missing",
+            json={"series_key": sk_mobland, "season": 2},
+        )
+        assert r2.status_code == 200
+        body2 = r2.get_json()
+        assert body2["enqueued"] == 0
+        assert body2["skipped"] == 2
+        ctx.store.close()
+
+    def test_glossary_query_endpoint_with_windows_series_key(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        sk_mobland, _ = self._seed_catalog(ctx, tmp_path)
+        client = app.test_client()
+
+        assert client.get("/api/v2/glossary").status_code == 400
+        assert client.put("/api/v2/glossary", json={"terms": {"a": "b"}}).status_code == 400
+        assert client.put("/api/v2/glossary", json={"series_key": sk_mobland, "terms": []}).status_code == 400
+
+        r_put = client.put(
+            "/api/v2/glossary",
+            json={"series_key": sk_mobland, "terms": {"Harrigan": "Харриган"}},
+        )
+        assert r_put.status_code == 200
+        assert r_put.get_json()["terms"] == {"Harrigan": "Харриган"}
+
+        r_get = client.get("/api/v2/glossary", query_string={"key": sk_mobland})
+        assert r_get.status_code == 200
+        assert r_get.get_json()["terms"] == {"Harrigan": "Харриган"}
+        ctx.store.close()

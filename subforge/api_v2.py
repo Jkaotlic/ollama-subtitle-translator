@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -206,6 +207,181 @@ class AppContext:
         self.worker.sonarr = self.sonarr
 
 
+_SERIES_TITLE_SUFFIX_RE = re.compile(r"\s*·\s*S\d{1,2}E\d{1,3}.*$")
+_NEEDS_STATUSES = {"needs_target", "queued", "running", "needs_review", "failed"}
+_DONE_STATUSES = {"done", "has_target"}
+_STATUS_PRIORITY = {
+    "running": 0,
+    "queued": 1,
+    "needs_review": 2,
+    "needs_target": 3,
+    "failed": 4,
+    "done": 5,
+    "has_target": 6,
+    "skipped_audio": 7,
+    "no_source_subs": 8,
+    "unsupported_image_subs": 9,
+}
+
+
+def _clean_series_title(episodes: list[dict[str, Any]], series_key: str) -> str:
+    for ep in episodes:
+        raw = str(ep.get("title") or "").strip()
+        if raw:
+            cleaned = _SERIES_TITLE_SUFFIX_RE.sub("", raw).strip()
+            if cleaned:
+                return cleaned
+    return series_key.rstrip("/").rsplit("/", 1)[-1] or series_key
+
+
+def _aggregate_series_status(episodes: list[dict[str, Any]]) -> str:
+    statuses = {str(e.get("status") or "") for e in episodes}
+    for candidate in (
+        "running",
+        "queued",
+        "needs_review",
+        "needs_target",
+        "failed",
+        "done",
+        "has_target",
+        "skipped_audio",
+    ):
+        if candidate in statuses:
+            return candidate
+    return str(episodes[0].get("status") or "no_source_subs") if episodes else "no_source_subs"
+
+
+def _summarize_series(series_key: str, episodes: list[dict[str, Any]]) -> dict[str, Any]:
+    needs_count = sum(1 for e in episodes if e.get("status") == "needs_target")
+    active_count = sum(1 for e in episodes if e.get("status") in ("running", "queued"))
+    review_count = sum(1 for e in episodes if e.get("status") == "needs_review")
+    failed_count = sum(1 for e in episodes if e.get("status") == "failed")
+    done_count = sum(1 for e in episodes if e.get("status") in _DONE_STATUSES)
+    no_subs_count = sum(1 for e in episodes if e.get("status") in ("no_source_subs", "unsupported_image_subs"))
+    skipped_count = sum(1 for e in episodes if e.get("status") == "skipped_audio")
+    missing_count = needs_count + active_count + review_count + failed_count
+    untranslated_count = sum(
+        1 for e in episodes if e.get("status") not in ("done", "has_target", "skipped_audio")
+    )
+    translatable_count = needs_count + failed_count
+
+    seasons = sorted({int(e["season"]) for e in episodes if e.get("season") is not None})
+    active_item_ids = [e["id"] for e in episodes if e.get("status") in ("running", "queued")]
+    year = next((e.get("year") for e in episodes if e.get("year") is not None), None)
+    poster_ep = next((e for e in episodes if e.get("poster_source") and e.get("poster_id")), None)
+    rep_ep = next((e for e in episodes if e.get("status") in _NEEDS_STATUSES), episodes[0])
+    updated_at = max((e.get("updated_at") or 0) for e in episodes)
+
+    return {
+        "entry_type": "series",
+        "kind": "series",
+        "series_key": series_key,
+        "id": rep_ep["id"],
+        "representative_id": rep_ep["id"],
+        "title": _clean_series_title(episodes, series_key),
+        "year": year,
+        "poster_source": str(poster_ep.get("poster_source") or "") if poster_ep else "",
+        "poster_id": poster_ep.get("poster_id") if poster_ep else None,
+        "status": _aggregate_series_status(episodes),
+        "total_episodes": len(episodes),
+        "needs_count": needs_count,
+        "active_count": active_count,
+        "review_count": review_count,
+        "failed_count": failed_count,
+        "done_count": done_count,
+        "no_subs_count": no_subs_count,
+        "skipped_count": skipped_count,
+        "missing_count": missing_count,
+        "untranslated_count": untranslated_count,
+        "translatable_count": translatable_count,
+        "seasons": seasons,
+        "active_item_ids": active_item_ids,
+        "updated_at": updated_at,
+    }
+
+
+def _build_season_groups(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets: dict[int | None, list[dict[str, Any]]] = {}
+    for ep in episodes:
+        s = ep.get("season")
+        key = int(s) if s is not None else None
+        buckets.setdefault(key, []).append(ep)
+
+    ordered_keys = sorted((k for k in buckets if k is not None))
+    if None in buckets:
+        ordered_keys.append(None)
+
+    groups: list[dict[str, Any]] = []
+    for sk in ordered_keys:
+        eps = sorted(
+            buckets[sk],
+            key=lambda e: (e.get("episode") if e.get("episode") is not None else 9999, e.get("id") or 0),
+        )
+        needs = sum(1 for e in eps if e.get("status") == "needs_target")
+        active = sum(1 for e in eps if e.get("status") in ("running", "queued"))
+        review = sum(1 for e in eps if e.get("status") == "needs_review")
+        failed = sum(1 for e in eps if e.get("status") == "failed")
+        done = sum(1 for e in eps if e.get("status") in _DONE_STATUSES)
+        untranslated = sum(
+            1 for e in eps if e.get("status") not in ("done", "has_target", "skipped_audio")
+        )
+        groups.append({
+            "season": sk,
+            "total": len(eps),
+            "done": done,
+            "missing": needs + active + review + failed,
+            "untranslated": untranslated,
+            "translatable": needs + failed,
+            "episodes": eps,
+        })
+    return groups
+
+
+def _build_grouped_catalog(all_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    series_buckets: dict[str, list[dict[str, Any]]] = {}
+
+    for row in all_items:
+        if row.get("kind") == "series":
+            sk = str(row.get("series_key") or "").strip() or f"item:{row['id']}"
+            series_buckets.setdefault(sk, []).append(row)
+        else:
+            movie = dict(row)
+            movie["entry_type"] = "movie"
+            movie["_search_blob"] = " ".join([
+                str(movie.get("title") or ""),
+                str(movie.get("resolved_path") or ""),
+            ]).lower()
+            entries.append(movie)
+
+    for sk, eps in series_buckets.items():
+        eps_sorted = sorted(
+            eps,
+            key=lambda e: (
+                e.get("season") if e.get("season") is not None else 9999,
+                e.get("episode") if e.get("episode") is not None else 9999,
+                e.get("id") or 0,
+            ),
+        )
+        summary = _summarize_series(sk, eps_sorted)
+        parts = [summary["title"], sk]
+        for ep in eps_sorted:
+            parts.append(str(ep.get("title") or ""))
+            parts.append(str(ep.get("episode_title") or ""))
+            parts.append(str(ep.get("resolved_path") or ""))
+        summary["_search_blob"] = " ".join(parts).lower()
+        entries.append(summary)
+
+    entries.sort(
+        key=lambda e: (
+            _STATUS_PRIORITY.get(str(e.get("status") or ""), 99),
+            -(e.get("updated_at") or 0),
+            str(e.get("title") or "").lower(),
+        )
+    )
+    return entries
+
+
 def _check_webhook_token(ctx: AppContext) -> bool:
     expected = ctx.cfg.webhook_token or ""
     if not expected:
@@ -326,6 +502,48 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         status = request.args.get("status") or None
         kind = request.args.get("kind") or None
         q = request.args.get("q") or ""
+        grouped = str(request.args.get("grouped") or "").lower() in ("1", "true", "yes")
+        if grouped:
+            all_items = ctx.store.list_library_items()
+            entries = _build_grouped_catalog(all_items)
+            counts = {
+                "all": len(entries),
+                "needs": sum(
+                    1
+                    for e in entries
+                    if (e["entry_type"] == "series" and e["missing_count"] > 0)
+                    or (e["entry_type"] == "movie" and e.get("status") in _NEEDS_STATUSES)
+                ),
+                "movies": sum(1 for e in entries if e["entry_type"] == "movie"),
+                "series": sum(1 for e in entries if e["entry_type"] == "series"),
+                "done": sum(
+                    1
+                    for e in entries
+                    if (e["entry_type"] == "series" and e["missing_count"] == 0 and e["done_count"] > 0)
+                    or (e["entry_type"] == "movie" and e.get("status") in _DONE_STATUSES)
+                ),
+            }
+            q_low = q.strip().lower()
+            filtered: list[dict[str, Any]] = []
+            for e in entries:
+                if kind and e.get("kind") != kind:
+                    continue
+                if status:
+                    if status == "needs":
+                        is_need = (
+                            (e["entry_type"] == "series" and e["missing_count"] > 0)
+                            or (e["entry_type"] == "movie" and e.get("status") in _NEEDS_STATUSES)
+                        )
+                        if not is_need:
+                            continue
+                    elif e.get("status") != status:
+                        continue
+                if q_low and q_low not in e.get("_search_blob", ""):
+                    continue
+                cleaned = {k: v for k, v in e.items() if k != "_search_blob"}
+                filtered.append(cleaned)
+            return jsonify({"items": filtered, "counts": counts, "grouped": True})
+
         items = ctx.store.list_library_items(status=status, kind=kind, search=q)
         counts = {
             "all": len(ctx.store.list_library_items()),
@@ -333,6 +551,81 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
             "done": len(ctx.store.list_library_items(status="done")),
         }
         return jsonify({"items": items, "counts": counts})
+
+    @bp.route("/api/v2/series", methods=["GET"])
+    def get_series_detail():
+        series_key = (request.args.get("key") or "").strip()
+        if not series_key:
+            return jsonify({"error": "missing series key"}), 400
+        episodes = ctx.store.list_series_episodes(series_key)
+        if not episodes:
+            return jsonify({"error": "series not found"}), 404
+        summary = _summarize_series(series_key, episodes)
+        seasons = _build_season_groups(episodes)
+        glossary = ctx.store.get_glossary(series_key)
+        return jsonify({
+            "series": summary,
+            "seasons": seasons,
+            "episodes": episodes,
+            "glossary": glossary,
+        })
+
+    @bp.route("/api/v2/series/translate-missing", methods=["POST"])
+    def translate_series_missing():
+        body = request.get_json(silent=True) or {}
+        series_key = str(body.get("series_key") or "").strip()
+        if not series_key:
+            return jsonify({"error": "missing series_key"}), 400
+
+        season_filter: int | None = None
+        if body.get("season") is not None:
+            raw_season = body.get("season")
+            if isinstance(raw_season, bool) or not isinstance(raw_season, int):
+                return jsonify({"error": "invalid season"}), 400
+            season_filter = raw_season
+
+        include_failed = bool(body.get("include_failed", True))
+        episodes = ctx.store.list_series_episodes(series_key)
+        if not episodes:
+            return jsonify({"error": "series not found"}), 404
+
+        eligible_statuses = {"needs_target", "failed"} if include_failed else {"needs_target"}
+        job_ids: list[int] = []
+        skipped = 0
+        for ep in episodes:
+            if season_filter is not None and ep.get("season") != season_filter:
+                continue
+            ep_status = ep.get("status")
+            if ep_status in ("queued", "running"):
+                skipped += 1
+                continue
+            if ep_status not in eligible_statuses:
+                continue
+            if ctx.store.has_active_job_for_item(ep["id"]):
+                skipped += 1
+                continue
+            is_retry = ep_status == "failed"
+            job_id = ctx.store.enqueue_job(
+                item_id=ep["id"],
+                source_path=ep["resolved_path"],
+                trigger="manual",
+                priority=10,
+                force=is_retry,
+                skip_tm_read=is_retry,
+                sub_index=ep.get("selected_sub_index"),
+                allow_if_active=False,
+            )
+            job_ids.append(job_id)
+
+        if job_ids:
+            ctx.worker.wake()
+        return jsonify({
+            "ok": True,
+            "series_key": series_key,
+            "enqueued": len(job_ids),
+            "job_ids": job_ids,
+            "skipped": skipped,
+        }), (202 if job_ids else 200)
 
     @bp.route("/api/v2/library/<int:item_id>", methods=["GET"])
     def get_library_item(item_id: int):
@@ -397,6 +690,23 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
             return jsonify({"ok": False, "error": str(exc)}), 404
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @bp.route("/api/v2/glossary", methods=["GET", "PUT"])
+    def series_glossary_query():
+        if request.method == "GET":
+            key = (request.args.get("key") or "").strip()
+            if not key:
+                return jsonify({"error": "missing series key"}), 400
+            return jsonify({"series_key": key, "terms": ctx.store.get_glossary(key)})
+        body = request.get_json(silent=True) or {}
+        key = str(body.get("series_key") or "").strip()
+        terms = body.get("terms")
+        if not key:
+            return jsonify({"error": "missing series_key"}), 400
+        if not isinstance(terms, dict):
+            return jsonify({"error": "terms must be an object"}), 400
+        ctx.store.set_glossary(key, terms, source="user")
+        return jsonify({"ok": True, "series_key": key, "terms": ctx.store.get_glossary(key)})
 
     @bp.route("/api/v2/glossary/<path:series_key>", methods=["GET", "PUT"])
     def series_glossary(series_key: str):

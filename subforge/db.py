@@ -319,6 +319,16 @@ class StateStore:
             rows = self._conn.execute(sql, params).fetchall()
             return [self._row_to_item(r) for r in rows if r is not None]
 
+    def list_series_episodes(self, series_key: str) -> list[dict[str, Any]]:
+        sql = (
+            "SELECT * FROM library_items "
+            "WHERE kind = 'series' AND series_key = ? "
+            "ORDER BY COALESCE(season, 9999), COALESCE(episode, 9999), id ASC"
+        )
+        with self._lock:
+            rows = self._conn.execute(sql, (series_key,)).fetchall()
+            return [self._row_to_item(r) for r in rows if r is not None]
+
     def update_item_status(self, item_id: int, status: str, **fields: Any) -> None:
         sets = ["status = ?", "updated_at = ?"]
         vals: list[Any] = [status, _now()]

@@ -96,6 +96,33 @@
       mdl_extra_title: "Другие установленные модели Ollama",
       mdl_openai_note: "Режим OpenAI-compatible: загрузка внутри приложения доступна только для Ollama.",
       mdl_confirm_del: "Удалить модель из Ollama?",
+      series_badge: "Сериал",
+      movie_badge: "Фильм",
+      seasons_short: "сез.",
+      episodes_short: "сер.",
+      missing_badge: "Нет RU",
+      all_ready: "Все готовы",
+      open_series: "Открыть серии",
+      open_btn: "Открыть",
+      no_src_short: "без исх. субт.",
+      drawer_tab_missing: "Отсутствуют",
+      drawer_tab_all: "Все серии",
+      drawer_tab_done: "Готово",
+      translate_all_missing: "Перевести все отсутствующие",
+      translate_season: "Перевести сезон",
+      season_label: "Сезон",
+      season_specials: "Спецвыпуски / Прочее",
+      back_to_series: "← К сериалу",
+      no_missing_episodes: "Все серии уже с субтитрами!",
+      no_done_episodes: "Готовых серий пока нет.",
+      confirm_bulk_prefix: "Поставить в очередь перевод",
+      coverage_done: "Готово",
+      coverage_of: "из",
+      coverage_missing: "без RU",
+      review_short: "Проверка",
+      queued_short: "В очереди",
+      queued_count_msg: "Поставлено в очередь",
+      skipped_short: "пропущено",
     },
     en: {
       tab_library: "Library",
@@ -190,6 +217,33 @@
       mdl_extra_title: "Other installed Ollama models",
       mdl_openai_note: "OpenAI-compatible mode: in-app downloads require the Ollama provider.",
       mdl_confirm_del: "Delete model from Ollama?",
+      series_badge: "Series",
+      movie_badge: "Movie",
+      seasons_short: "seas.",
+      episodes_short: "ep.",
+      missing_badge: "Missing",
+      all_ready: "All ready",
+      open_series: "Open episodes",
+      open_btn: "Open",
+      no_src_short: "no src subs",
+      drawer_tab_missing: "Missing",
+      drawer_tab_all: "All",
+      drawer_tab_done: "Done",
+      translate_all_missing: "Translate all missing",
+      translate_season: "Translate season",
+      season_label: "Season",
+      season_specials: "Specials / Other",
+      back_to_series: "← Back to series",
+      no_missing_episodes: "All episodes already have subtitles!",
+      no_done_episodes: "No completed episodes yet.",
+      confirm_bulk_prefix: "Queue translation for",
+      coverage_done: "Ready",
+      coverage_of: "of",
+      coverage_missing: "missing",
+      review_short: "Review",
+      queued_short: "Queued",
+      queued_count_msg: "Queued",
+      skipped_short: "skipped",
     },
   };
 
@@ -203,7 +257,7 @@
     search: "",
     scanning: false,
     items: [],
-    counts: { all: 0, needs: 0, done: 0 },
+    counts: { all: 0, needs: 0, movies: 0, series: 0, done: 0 },
     jobs: [],
     settings: null,
     models: { presets: [], installed: [], health: { ok: false }, main_model: "", aux_model: "" },
@@ -213,6 +267,10 @@
     liveExpanded: false,
     recentLogs: [],
     drawerOpen: false,
+    drawerMode: null,
+    drawerSeriesKey: null,
+    drawerEpisodeFilter: "missing",
+    collapsedSeasons: {},
     drawerData: null,
     lastTriggerEl: null,
     manualFile: null,
@@ -339,24 +397,101 @@
     }
   }
 
+  function formatEpCode(ep) {
+    if (ep.season != null && ep.episode != null) {
+      return `S${String(ep.season).padStart(2, "0")}E${String(ep.episode).padStart(2, "0")}`;
+    }
+    if (ep.episode != null) return `E${String(ep.episode).padStart(2, "0")}`;
+    return "#";
+  }
+
+  function seriesStatusBadgeHtml(it) {
+    const activeIds = it.active_item_ids || [];
+    const runningJob = state.jobs.find((j) => j.status === "running" && activeIds.includes(j.item_id));
+    if (runningJob) {
+      return `<span class="badge badge-run">${escapeHtml(t("st_running"))} ${Math.round(runningJob.progress || 0)}%</span>`;
+    }
+    if ((it.active_count || 0) > 0) {
+      return `<span class="badge badge-run">○ ${escapeHtml(t("queued_short"))} · ${it.active_count}</span>`;
+    }
+    if ((it.review_count || 0) > 0) {
+      return `<span class="badge badge-needs">⚠ ${escapeHtml(t("review_short"))} · ${it.review_count}</span>`;
+    }
+    if ((it.missing_count || 0) > 0) {
+      return `<span class="badge badge-needs">! ${escapeHtml(t("missing_badge"))}: ${it.missing_count}/${it.total_episodes}</span>`;
+    }
+    if ((it.done_count || 0) > 0) {
+      return `<span class="badge badge-ok">✓ ${it.done_count}/${it.total_episodes}</span>`;
+    }
+    return badgeHtml(it.status, 0);
+  }
+
+  function renderSeriesCard(it) {
+    const posterHtml = it.poster_source && it.poster_id
+      ? `<img class="poster-img" src="/api/v2/poster/${encodeURIComponent(it.poster_source)}/${encodeURIComponent(it.poster_id)}" alt="" loading="lazy" onerror="this.remove()" />`
+      : "";
+    const seasonCount = (it.seasons || []).length;
+    const typeLabel = seasonCount > 0
+      ? `${t("series_badge")} · ${seasonCount} ${t("seasons_short")}`
+      : t("series_badge");
+    const total = it.total_episodes || 0;
+    const done = it.done_count || 0;
+    const missing = it.missing_count || 0;
+    const donePct = total > 0 ? Math.round((done / total) * 100) : 0;
+    let coverageText = `${t("coverage_done")} ${done} ${t("coverage_of")} ${total}`;
+    if (missing > 0) coverageText += ` · ${t("coverage_missing")}: ${missing}`;
+    else if ((it.no_subs_count || 0) > 0) coverageText += ` · ${t("no_src_short")}: ${it.no_subs_count}`;
+    const skEsc = escapeHtml(it.series_key);
+    const btnCls = missing > 0 ? "btn btn-accent series-open-btn" : "btn series-open-btn";
+    const btnText = missing > 0
+      ? `${t("open_btn")} · ${missing} ${t("coverage_missing")} ›`
+      : `${t("open_series")} ›`;
+
+    return `<article class="media-card card-series">
+      <button type="button" class="media-art art-series" data-action="open-series" data-key="${skEsc}">
+        ${posterHtml}
+        <div class="art-top">
+          <span class="badge badge-neutral">${escapeHtml(typeLabel)}</span>
+          ${seriesStatusBadgeHtml(it)}
+        </div>
+        <div class="art-bottom">
+          <span class="art-sub">${escapeHtml(it.year || "")}</span>
+          <span class="art-sub">${total} ${escapeHtml(t("episodes_short"))}</span>
+        </div>
+      </button>
+      <div class="media-body">
+        <div>
+          <button type="button" class="media-title" data-action="open-series" data-key="${skEsc}">${escapeHtml(it.title)}</button>
+          <div class="series-coverage">
+            <div class="coverage-track"><div class="coverage-fill" style="width:${donePct}%"></div></div>
+            <div class="coverage-meta">${escapeHtml(coverageText)}</div>
+          </div>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="${btnCls}" data-action="open-series" data-key="${skEsc}">${escapeHtml(btnText)}</button>
+        </div>
+      </div>
+    </article>`;
+  }
+
   function renderLibrary() {
     const chips = [
       { id: "needs", label: `${t("filter_needs")} (${state.counts.needs || 0})` },
-      { id: "movies", label: t("filter_movies") },
-      { id: "series", label: t("filter_series") },
+      { id: "series", label: `${t("filter_series")} (${state.counts.series || 0})` },
+      { id: "movies", label: `${t("filter_movies")} (${state.counts.movies || 0})` },
       { id: "all", label: `${t("filter_all")} (${state.counts.all || 0})` },
     ];
     const cards = state.items.map((it) => {
-      const artCls = it.kind === "series" ? "media-art art-series" : "media-art";
+      if (it.entry_type === "series") return renderSeriesCard(it);
       const posterHtml = it.poster_source && it.poster_id
         ? `<img class="poster-img" src="/api/v2/poster/${encodeURIComponent(it.poster_source)}/${encodeURIComponent(it.poster_id)}" alt="" loading="lazy" onerror="this.remove()" />`
         : "";
       const subMeta = it.qe_score != null ? `QE ${Number(it.qe_score).toFixed(1)}/5` : (it.year || "");
       return `<article class="media-card">
-        <button type="button" class="${artCls}" data-action="open-drawer" data-id="${it.id}">
+        <button type="button" class="media-art" data-action="open-drawer" data-id="${it.id}">
           ${posterHtml}
           <div class="art-top">
-            <span class="badge badge-neutral">${escapeHtml(it.kind === "series" ? "Series" : "Movie")}</span>
+            <span class="badge badge-neutral">${escapeHtml(t("movie_badge"))}</span>
             ${badgeHtml(it.status, 0)}
           </div>
           <div class="art-bottom">
@@ -702,20 +837,174 @@
     }
   }
 
-  function renderDrawer() {
+  function episodeMatchesFilter(ep, filter) {
+    if (filter === "missing") return !["done", "has_target", "skipped_audio"].includes(ep.status);
+    if (filter === "done") return ["done", "has_target"].includes(ep.status);
+    return true;
+  }
+
+  function renderGlossarySection(seriesKey, glossary) {
+    const terms = Object.entries(glossary || {});
+    return `<section class="stack">
+      <h3 style="margin:0;font-size:13px;color:var(--muted)">${escapeHtml(t("glossary_title"))}</h3>
+      <div class="glossary-chips">
+        ${terms.map(([k, v]) => `<span class="glossary-chip">${escapeHtml(k)} → ${escapeHtml(v)} <button type="button" class="glossary-del" data-action="del-term" data-key="${escapeHtml(seriesKey)}" data-src="${escapeHtml(k)}">✕</button></span>`).join("")}
+      </div>
+      <form id="glossaryForm" data-key="${escapeHtml(seriesKey)}" style="display:flex;gap:8px">
+        <input name="src" class="input" placeholder="Source" />
+        <input name="tgt" class="input" placeholder="Target" />
+        <button type="submit" class="btn">${escapeHtml(t("glossary_add"))}</button>
+      </form>
+    </section>`;
+  }
+
+  function renderSeriesDrawerBody() {
+    const { series, seasons, glossary } = state.drawerData;
+    const skEsc = escapeHtml(series.series_key);
+    const total = series.total_episodes || 0;
+    const done = series.done_count || 0;
+    const missing = series.missing_count || 0;
+    const donePct = total > 0 ? Math.round((done / total) * 100) : 0;
+    const posterHtml = series.poster_source && series.poster_id
+      ? `<img class="drawer-poster" src="/api/v2/poster/${encodeURIComponent(series.poster_source)}/${encodeURIComponent(series.poster_id)}" alt="" loading="lazy" onerror="this.remove()" />`
+      : "";
+    const metaParts = [];
+    if (series.year) metaParts.push(String(series.year));
+    if ((series.seasons || []).length) metaParts.push(`${series.seasons.length} ${t("seasons_short")}`);
+    metaParts.push(`${total} ${t("episodes_short")}`);
+
+    const epChips = [
+      { id: "missing", label: `${t("drawer_tab_missing")} (${series.untranslated_count || 0})` },
+      { id: "all", label: `${t("drawer_tab_all")} (${total})` },
+      { id: "done", label: `${t("drawer_tab_done")} (${done})` },
+    ];
+
+    const visibleSeasons = (seasons || []).map((sec) => {
+      const matched = (sec.episodes || []).filter((ep) => episodeMatchesFilter(ep, state.drawerEpisodeFilter));
+      return { ...sec, matched };
+    }).filter((sec) => state.drawerEpisodeFilter === "all" || sec.matched.length > 0);
+
+    let seasonsHtml = "";
+    if (!visibleSeasons.length) {
+      seasonsHtml = `<div class="empty-state" style="padding:24px 14px">${escapeHtml(state.drawerEpisodeFilter === "missing" ? t("no_missing_episodes") : t("no_done_episodes"))}</div>`;
+    } else {
+      seasonsHtml = visibleSeasons.map((sec) => {
+        const sKey = sec.season == null ? "null" : String(sec.season);
+        const collapsed = Boolean(state.collapsedSeasons[sKey]);
+        const sTitle = sec.season == null
+          ? t("season_specials")
+          : `${t("season_label")} ${sec.season}`;
+        const sMeta = sec.missing > 0
+          ? `${t("missing_badge")}: ${sec.missing} / ${sec.total}`
+          : `✓ ${sec.done}/${sec.total}`;
+        const showSeasonBulk = (seasons || []).length > 1 && sec.translatable > 0 && sec.season != null;
+
+        const rowsHtml = collapsed ? "" : `<div class="episode-list">${sec.matched.map((ep) => {
+          const runningJob = state.jobs.find((j) => j.item_id === ep.id && j.status === "running");
+          const effStatus = runningJob ? "running" : ep.status;
+          const pct = runningJob ? Math.round(runningJob.progress || 0) : 0;
+          const epTitle = ep.episode_title || ep.title || formatEpCode(ep);
+          const subParts = [];
+          if (ep.qe_score != null) subParts.push(`QE ${Number(ep.qe_score).toFixed(1)}/5`);
+          else if (["failed", "no_source_subs", "unsupported_image_subs"].includes(ep.status) && ep.reason) subParts.push(ep.reason);
+          let actionHtml = "";
+          if (effStatus === "running") {
+            actionHtml = `<button type="button" class="btn btn-sm" disabled>● ${pct}%</button>`;
+          } else if (effStatus === "queued") {
+            actionHtml = `<button type="button" class="btn btn-sm" disabled>○</button>`;
+          } else if (effStatus === "needs_target" || effStatus === "failed") {
+            actionHtml = `<button type="button" class="btn btn-accent btn-sm" data-action="translate-item" data-id="${ep.id}" data-force="${effStatus === "failed" ? "1" : "0"}">${escapeHtml(t("translate"))}</button>`;
+          } else if (effStatus === "needs_review") {
+            actionHtml = `<button type="button" class="btn btn-ok btn-sm" data-action="accept-draft" data-id="${ep.id}" title="${escapeHtml(t("accept_draft"))}">✓</button><button type="button" class="btn btn-sm" data-action="translate-item" data-id="${ep.id}" data-force="1" title="${escapeHtml(t("force_retranslate"))}">↻</button>`;
+          } else if (effStatus === "done" || effStatus === "has_target") {
+            actionHtml = `<button type="button" class="btn btn-sm" data-action="translate-item" data-id="${ep.id}" data-force="1" title="${escapeHtml(t("force_retranslate"))}">↻</button>`;
+          } else {
+            actionHtml = `<button type="button" class="btn btn-sm" data-action="open-episode-detail" data-id="${ep.id}" title="${escapeHtml(t("details"))}">⋯</button>`;
+          }
+
+          return `<div class="episode-row" data-ep-id="${ep.id}">
+            <span class="ep-code">${escapeHtml(formatEpCode(ep))}</span>
+            <div class="ep-info">
+              <button type="button" class="ep-title" data-action="open-episode-detail" data-id="${ep.id}">${escapeHtml(epTitle)}</button>
+              ${subParts.length ? `<div class="media-meta">${escapeHtml(subParts.join(" · "))}</div>` : ""}
+            </div>
+            <div class="ep-status">${badgeHtml(effStatus, pct)}</div>
+            <div class="ep-actions">${actionHtml}</div>
+          </div>`;
+        }).join("")}</div>`;
+
+        return `<div class="season-block">
+          <div class="season-head">
+            <button type="button" class="season-toggle" data-action="toggle-season" data-season-key="${escapeHtml(sKey)}" aria-expanded="${collapsed ? "false" : "true"}">
+              <span>${collapsed ? "▸" : "▾"} ${escapeHtml(sTitle)}</span>
+              <span class="media-meta">${escapeHtml(sMeta)}</span>
+            </button>
+            ${showSeasonBulk ? `<button type="button" class="btn btn-accent btn-sm" data-action="translate-series-missing" data-key="${skEsc}" data-season="${sec.season}" data-count="${sec.translatable}">${escapeHtml(t("translate_season"))} (${sec.translatable})</button>` : ""}
+          </div>
+          ${rowsHtml}
+        </div>`;
+      }).join("");
+    }
+
+    return `
+      <div class="series-drawer-hero">
+        ${posterHtml}
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div style="min-width:0">
+              <h2 id="drawerTitle" style="margin:0">${escapeHtml(series.title)}</h2>
+              <div class="media-meta">${escapeHtml(metaParts.join(" · "))}</div>
+            </div>
+            <button type="button" id="drawerCloseBtn" class="btn" data-action="close-drawer" aria-label="Close">✕</button>
+          </div>
+          <div class="series-coverage" style="margin-top:10px">
+            <div class="coverage-track"><div class="coverage-fill" style="width:${donePct}%"></div></div>
+            <div class="coverage-meta">${escapeHtml(`${t("coverage_done")} ${done} ${t("coverage_of")} ${total}${missing > 0 ? ` · ${t("coverage_missing")}: ${missing}` : ""}`)}</div>
+          </div>
+        </div>
+      </div>
+      ${series.translatable_count > 0 ? `<div>
+        <button type="button" class="btn btn-accent" style="width:100%" data-action="translate-series-missing" data-key="${skEsc}" data-count="${series.translatable_count}">+ ${escapeHtml(t("translate_all_missing"))} (${series.translatable_count})</button>
+      </div>` : ""}
+      <div class="chip-row">
+        ${epChips.map((c) => `<button type="button" class="chip ${state.drawerEpisodeFilter === c.id ? "active" : ""}" data-action="drawer-ep-filter" data-ep-filter="${c.id}">${escapeHtml(c.label)}</button>`).join("")}
+      </div>
+      <div class="stack">${seasonsHtml}</div>
+      ${renderGlossarySection(series.series_key, glossary)}
+    `;
+  }
+
+  function renderDrawer(preserveFocus = false) {
     const overlay = document.getElementById("detailDrawer");
+    const panel = document.getElementById("drawerPanel");
     if (!state.drawerOpen || !state.drawerData) {
       overlay.classList.add("hidden");
+      if (panel) panel.classList.remove("drawer-panel-wide");
       return;
     }
-    const { item, glossary, episodes } = state.drawerData;
+    const prevScroll = panel ? panel.scrollTop : 0;
+    if (panel) panel.classList.toggle("drawer-panel-wide", state.drawerMode === "series");
+
     const body = document.getElementById("drawerBody");
-    const terms = Object.entries(glossary || {});
+    if (state.drawerMode === "series") {
+      body.innerHTML = renderSeriesDrawerBody();
+      overlay.classList.remove("hidden");
+      if (panel && preserveFocus) panel.scrollTop = prevScroll;
+      if (!preserveFocus) {
+        const closeBtn = document.getElementById("drawerCloseBtn");
+        if (closeBtn) closeBtn.focus();
+      }
+      return;
+    }
+
+    const { item, glossary, episodes } = state.drawerData;
     const tracks = item.tracks || {};
     const emb = tracks.embedded || [];
     const sc = tracks.sidecars || [];
+    const showBack = state.drawerMode === "episode" && state.drawerSeriesKey;
 
     body.innerHTML = `
+      ${showBack ? `<div><button type="button" class="btn btn-sm" data-action="back-to-series">${escapeHtml(t("back_to_series"))}</button></div>` : ""}
       <div class="drawer-head">
         <div>
           <div style="margin-bottom:6px">${badgeHtml(item.status, 0)} ${item.qe_score != null ? `<span class="badge badge-neutral">QE ${Number(item.qe_score).toFixed(1)}/5</span>` : ""}</div>
@@ -733,7 +1022,7 @@
         ${emb.map((tr) => `<div class="row-item"><span>#${escapeHtml(tr.sub_index)} ${escapeHtml(tr.lang || "?")} · ${escapeHtml(tr.codec)}</span><span class="media-meta">${escapeHtml(tr.title || "")}${tr.is_forced ? " forced" : ""}${tr.is_sdh ? " SDH" : ""}</span></div>`).join("")}
         ${sc.map((s) => `<div class="row-item"><span>${escapeHtml(s.name)}</span><span class="media-meta">${escapeHtml(s.lang || "?")}${s.is_forced ? " forced" : ""}</span></div>`).join("")}
       </section>
-      ${episodes && episodes.length > 1 ? `<section class="stack">
+      ${!showBack && episodes && episodes.length > 1 ? `<section class="stack">
         <h3 style="margin:0;font-size:13px;color:var(--muted)">${escapeHtml(t("episodes_title"))}</h3>
         ${episodes.map((ep) => `<div class="row-item">
           <span>${escapeHtml(ep.title)}</span>
@@ -747,29 +1036,56 @@
           <div>${escapeHtml(p.target)}</div>
         </div>`).join("")}
       </section>` : ""}
-      ${item.series_key ? `<section class="stack">
-        <h3 style="margin:0;font-size:13px;color:var(--muted)">${escapeHtml(t("glossary_title"))}</h3>
-        <div class="glossary-chips">
-          ${terms.map(([k, v]) => `<span class="glossary-chip">${escapeHtml(k)} → ${escapeHtml(v)} <button type="button" class="glossary-del" data-action="del-term" data-key="${escapeHtml(item.series_key)}" data-src="${escapeHtml(k)}">✕</button></span>`).join("")}
-        </div>
-        <form id="glossaryForm" data-key="${escapeHtml(item.series_key)}" style="display:flex;gap:8px">
-          <input name="src" class="input" placeholder="Source" />
-          <input name="tgt" class="input" placeholder="Target" />
-          <button type="submit" class="btn">${escapeHtml(t("glossary_add"))}</button>
-        </form>
-      </section>` : ""}
+      ${item.series_key ? renderGlossarySection(item.series_key, glossary) : ""}
     `;
     overlay.classList.remove("hidden");
-    const closeBtn = document.getElementById("drawerCloseBtn");
-    if (closeBtn) closeBtn.focus();
+    if (panel && preserveFocus) panel.scrollTop = prevScroll;
+    if (!preserveFocus) {
+      const closeBtn = document.getElementById("drawerCloseBtn");
+      if (closeBtn) closeBtn.focus();
+    }
   }
 
-  async function openDrawer(itemId, triggerEl) {
-    state.lastTriggerEl = triggerEl || document.activeElement;
+  async function openSeriesDrawer(seriesKey, triggerEl, preserveUiState = false) {
+    if (!preserveUiState) state.lastTriggerEl = triggerEl || document.activeElement;
+    try {
+      const data = await apiJson(`/api/v2/series?key=${encodeURIComponent(seriesKey)}`);
+      state.drawerMode = "series";
+      state.drawerSeriesKey = seriesKey;
+      state.drawerData = data;
+      state.drawerOpen = true;
+      if (!preserveUiState) {
+        state.drawerEpisodeFilter = (data.series.untranslated_count || 0) > 0 ? "missing" : "all";
+        const collapsed = {};
+        if ((data.series.total_episodes || 0) > 30 && (data.seasons || []).length > 1) {
+          let expandedFirst = false;
+          data.seasons.forEach((sec) => {
+            const sKey = sec.season == null ? "null" : String(sec.season);
+            const hasMatch = (sec.episodes || []).some((ep) => episodeMatchesFilter(ep, state.drawerEpisodeFilter));
+            if (!expandedFirst && hasMatch) {
+              expandedFirst = true;
+              collapsed[sKey] = false;
+            } else {
+              collapsed[sKey] = true;
+            }
+          });
+        }
+        state.collapsedSeasons = collapsed;
+      }
+      renderDrawer(preserveUiState);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function openDrawer(itemId, triggerEl, fromSeriesKey = null, preserveFocus = false) {
+    if (!fromSeriesKey && !preserveFocus) state.lastTriggerEl = triggerEl || document.activeElement;
     try {
       state.drawerData = await apiJson(`/api/v2/library/${itemId}`);
+      state.drawerMode = fromSeriesKey ? "episode" : "movie";
+      state.drawerSeriesKey = fromSeriesKey;
       state.drawerOpen = true;
-      renderDrawer();
+      renderDrawer(preserveFocus);
     } catch (err) {
       showToast(err.message);
     }
@@ -778,6 +1094,8 @@
   function closeDrawer() {
     if (!state.drawerOpen) return;
     state.drawerOpen = false;
+    state.drawerMode = null;
+    state.drawerSeriesKey = null;
     state.drawerData = null;
     renderDrawer();
     if (state.lastTriggerEl && typeof state.lastTriggerEl.focus === "function") {
@@ -787,13 +1105,14 @@
 
   async function loadLibrary() {
     const params = new URLSearchParams();
+    params.set("grouped", "1");
     if (state.filter === "needs") params.set("status", "needs");
     else if (state.filter === "movies") params.set("kind", "movie");
     else if (state.filter === "series") params.set("kind", "series");
     if (state.search.trim()) params.set("q", state.search.trim());
     const data = await apiJson(`/api/v2/library?${params.toString()}`);
     state.items = data.items || [];
-    state.counts = data.counts || { all: 0, needs: 0, done: 0 };
+    state.counts = data.counts || { all: 0, needs: 0, movies: 0, series: 0, done: 0 };
   }
 
   async function loadJobs() {
@@ -846,6 +1165,13 @@
   async function refreshAll() {
     await Promise.all([loadLibrary().catch(() => {}), loadJobs().catch(() => {})]);
     renderMain();
+    if (state.drawerOpen) {
+      if (state.drawerMode === "series" && state.drawerSeriesKey) {
+        await openSeriesDrawer(state.drawerSeriesKey, null, true);
+      } else if (state.drawerData && state.drawerData.item) {
+        await openDrawer(state.drawerData.item.id, null, state.drawerSeriesKey, true);
+      }
+    }
   }
 
   function connectSSE() {
@@ -877,6 +1203,9 @@
           } else {
             updateLiveBar();
             updateHeader();
+            if (state.drawerOpen && state.drawerMode === "series") {
+              renderDrawer(true);
+            }
           }
         } else if (msg.type === "model_pull" && msg.model) {
           state.pulls[msg.model] = msg;
@@ -978,13 +1307,46 @@
       try {
         await apiJson(`/api/v2/library/${Number(act.dataset.id)}/accept-draft`, { method: "POST" });
         showToast("Draft accepted");
-        closeDrawer();
+        if (state.drawerMode === "movie") closeDrawer();
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "open-series") {
+      await openSeriesDrawer(act.dataset.key, act, false);
+    } else if (action === "drawer-ep-filter") {
+      state.drawerEpisodeFilter = act.dataset.epFilter;
+      renderDrawer(true);
+    } else if (action === "toggle-season") {
+      const sk = act.dataset.seasonKey;
+      state.collapsedSeasons[sk] = !state.collapsedSeasons[sk];
+      renderDrawer(true);
+    } else if (action === "open-episode-detail") {
+      await openDrawer(Number(act.dataset.id), act, state.drawerSeriesKey, false);
+    } else if (action === "back-to-series") {
+      if (state.drawerSeriesKey) await openSeriesDrawer(state.drawerSeriesKey, null, true);
+    } else if (action === "translate-series-missing") {
+      const key = act.dataset.key;
+      const seasonRaw = act.dataset.season;
+      const count = Number(act.dataset.count || 0);
+      if (count >= 15 && !window.confirm(`${t("confirm_bulk_prefix")} (${count})?`)) return;
+      const payload = { series_key: key };
+      if (seasonRaw !== undefined && seasonRaw !== "" && seasonRaw !== "null") {
+        payload.season = Number(seasonRaw);
+      }
+      try {
+        const res = await apiJson("/api/v2/series/translate-missing", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        showToast(`${t("queued_count_msg")}: ${res.enqueued}${res.skipped ? ` (${t("skipped_short")}: ${res.skipped})` : ""}`);
         await refreshAll();
       } catch (err) {
         showToast(err.message);
       }
     } else if (action === "open-drawer") {
-      await openDrawer(Number(act.dataset.id), act);
+      await openDrawer(Number(act.dataset.id), act, null, false);
     } else if (action === "close-drawer") {
       closeDrawer();
     } else if (action === "cancel-job") {
@@ -1068,13 +1430,13 @@
       const src = act.dataset.src;
       const terms = { ...(state.drawerData?.glossary || {}) };
       delete terms[src];
-      await apiJson(`/api/v2/glossary/${encodeURIComponent(key)}`, {
+      await apiJson("/api/v2/glossary", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ terms }),
+        body: JSON.stringify({ series_key: key, terms }),
       });
       state.drawerData.glossary = terms;
-      renderDrawer();
+      renderDrawer(true);
     } else if (action === "test-int") {
       try {
         const res = await apiJson(`/api/v2/settings/test/${encodeURIComponent(act.dataset.target)}`, { method: "POST" });
@@ -1182,13 +1544,13 @@
       const tgt = e.target.tgt.value.trim();
       if (!src || !tgt) return;
       const terms = { ...(state.drawerData?.glossary || {}), [src]: tgt };
-      await apiJson(`/api/v2/glossary/${encodeURIComponent(key)}`, {
+      await apiJson("/api/v2/glossary", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ terms }),
+        body: JSON.stringify({ series_key: key, terms }),
       });
       state.drawerData.glossary = terms;
-      renderDrawer();
+      renderDrawer(true);
     } else if (e.target.id === "settingsForm") {
       e.preventDefault();
       const f = e.target;
