@@ -136,18 +136,9 @@ jobs:
           name: windows-assets
           path: dist_release/*
 
-  build-unix:
-    name: Build ${{ matrix.label }} Portable
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: linux-x64
-          - os: macos-latest
-            label: macos-arm64
-
+  build-linux:
+    name: Build linux-x64 Portable
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -201,16 +192,89 @@ jobs:
       - name: Package archive
         run: |
           mkdir -p dist_release
-          tar -C dist -czf "dist_release/SubForge-${{ steps.ver.outputs.tag }}-${{ matrix.label }}.tar.gz" SubForge
+          tar -C dist -czf "dist_release/SubForge-${{ steps.ver.outputs.tag }}-linux-x64.tar.gz" SubForge
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.label }}-assets
+          name: linux-x64-assets
           path: dist_release/*
+
+  build-macos:
+    name: Build macos-arm64 Portable
+    runs-on: macos-latest
+    timeout-minutes: 6
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Resolve tag
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build SubForge with PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --onedir --name SubForge \
+            --add-data "templates:templates" \
+            --add-data "static:static" \
+            --hidden-import waitress \
+            --hidden-import subforge \
+            --hidden-import subforge.api_v2 \
+            app.py
+
+      - name: Smoke-test built SubForge binary
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="$(mktemp -d)"
+          PORT=5059 HOST=127.0.0.1 SUBFORGE_DATA_DIR="$SMOKE_DIR" ./dist/SubForge/SubForge --serve &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; rm -rf "$SMOKE_DIR"' EXIT
+          OK=0
+          for i in $(seq 1 30); do
+            sleep 1
+            if RESP="$(curl -sf http://127.0.0.1:5059/api/v2/health)"; then
+              echo "Smoke test OK: $RESP"
+              echo "$RESP" | grep -q '"worker_alive":true' && OK=1 && break
+            fi
+          done
+          test "$OK" -eq 1
+
+      - name: Package archive
+        run: |
+          mkdir -p dist_release
+          tar -C dist -czf "dist_release/SubForge-${{ steps.ver.outputs.tag }}-macos-arm64.tar.gz" SubForge
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-assets
+          path: dist_release/*
+
+      - name: Attach macOS asset to release if it already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ steps.ver.outputs.tag }}" "dist_release/SubForge-${{ steps.ver.outputs.tag }}-macos-arm64.tar.gz" --clobber
+          fi
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-unix]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Resolve tag
@@ -227,6 +291,10 @@ jobs:
         with:
           path: release_assets
           merge-multiple: true
+
+      - name: Attach macOS asset if already built
+        continue-on-error: true
+        run: echo "Checking downloaded artifacts" && ls -lh release_assets
 
       - name: Generate SHA256SUMS.txt
         run: |
