@@ -1,26 +1,74 @@
-# SubForge (Ollama Subtitle Translator v2)
+# 🎬 SubForge (Ollama Subtitle Translator v2)
 
-Local automated subtitle translator for media libraries (`Radarr` / `Sonarr` / `Emby`) and manual `.srt`/video workflows. No cloud API keys required: supports native **Ollama** and any **OpenAI-compatible server** (`llama-server`, LM Studio).
+[![CI](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Jkaotlic/ollama-subtitle-translator?label=download)](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![Tests](https://img.shields.io/badge/tests-251%20passed-34d399)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
-## Highlights in v2
+[Русский](README.md) · **English**
 
-- **`*arr` Automation:** `POST /api/webhook/arr` (`Download`, `Upgrade`, `isUpgrade: true`, `Test`) secured with constant-time `X-Webhook-Token` plus periodic `media_roots` disk scanning.
-- **Smart Track Matching (`ffprobe` + sidecars):**
-  - Ignores `forced`/signs tracks when checking whether full target subtitles exist.
-  - Excludes `forced`/`commentary` sources; prefers standard `subrip` → `ass`/`ssa` → `webvtt` → `mov_text` → `SDH`.
-  - Skips videos with no text subtitles (no ASR/OCR).
-  - Seeds existing library on first run without auto-burning the backlog (`auto_translate_new_only: true`).
-- **Persistent Queue & QE Verification:**
-  - SQLite (`WAL`) queue with strict `max_concurrent_jobs = 1` and crash recovery on restart.
-  - Shared per-series glossary keyed by normalized show folder path (+ `sonarr:<id>` alias), SQLite Translation Memory.
-  - 5-stage pipeline: `Extract → Glossary → Translate → Verify (QE/CPS) → Emby`.
-  - Severe QE failure (>20% untranslated or alignment mismatch) writes `.srt.draft` with `needs_review` instead of pushing broken subtitles to Emby.
-  - Forced re-translate and upgrades create `.bak` backups and bypass TM reads.
-- **Provider-Agnostic LLM:** Ollama native + OpenAI-compatible servers with independent `main`/`aux` slots and selective idle VRAM unload (`keep_alive: 0` for SubForge's own models only).
-- **Option A "Kinozal" Web UI:** zero Node build step, modular `templates/index.html` + `static/styles.css` + `static/app.js`, backend poster proxy, floating bottom live bar with SSE log, detail drawer with editable series glossary, RU/EN toggle, `prefers-reduced-motion`.
-- **Notifications:** Emby (`/Library/Media/Updated`) and optional Telegram Bot API.
+Local automated subtitle translator for media libraries (**Radarr / Sonarr / Emby**) and manual `.srt`/video workflows. Runs 100% offline with zero cloud API keys — supports native **Ollama** and any **OpenAI-compatible server** (`llama-server`, LM Studio).
 
-## Quick Start
+---
+
+## ⚡ 2-Click Install (Windows Desktop)
+
+No Python, FFmpeg, or command-line setup needed:
+
+1. Download **`SubForge-Setup-v2.0.0-win64.exe`** from [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
+2. Run the installer — installs into `%LOCALAPPDATA%\Programs\SubForge` with **no admin rights required**. Python and FFmpeg/FFprobe are bundled. Optionally enable Desktop shortcut and Start on login.
+3. Install [Ollama](https://ollama.com/download) and pull the recommended **12 GB VRAM** pair:
+   ```powershell
+   ollama pull gemma4:12b
+   ollama pull qwen3.5:9b
+   ```
+4. SubForge opens automatically at **`http://127.0.0.1:5055`** — add your movie/TV folders in **Settings** and click **Scan**!
+
+> Portable archives for **macOS (ARM64)**, **Linux (x64)**, and **Windows** (with `SHA256SUMS.txt`) are also attached to every [Release](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
+
+---
+
+## ✨ Key Features in v2
+
+- **`*arr` Automation:** `POST /api/webhook/arr` (`Download`, `Upgrade`, `isUpgrade: true`, `Test`) protected with constant-time `X-Webhook-Token`, plus periodic `media_roots` disk scanning.
+- **Safe First Boot:** initial scan indexes existing videos **without** auto-translating your backlog (`auto_translate_new_only: true`).
+- **Smart Track Selection (`ffprobe` + sidecars):**
+  - Ignores `forced`/signs tracks when checking for full target subtitles.
+  - Excludes `forced`/`commentary` sources; prefers `subrip` → `ass`/`ssa` → `webvtt` → `mov_text` → `SDH`.
+  - Silently skips videos without text subtitles (no Whisper/ASR or OCR).
+- **2-Phase Local Quality Pipeline (minimized VRAM reloads):**
+  - **Phase A (`gemma4:12b`):** pulls title, year, genres (`crime`, etc.), and synopsis from Radarr/Sonarr → runs context analysis → updates the shared per-series glossary → translates with anti-calque rules and selectable style (**`natural` / `uncensored` / `neutral`**).
+  - Unloads only SubForge's own models (`keep_alive: 0`) so other resident GPU services stay untouched.
+  - **Phase B (`qwen3.5:9b`):**
+    1. Sparse-diff editor pass (`polish_batch`) fixing calques, pronoun/subject flips, and consistency.
+    2. Honest cross-model QE judge (eliminates self-grading bias).
+    3. Weak-segment retranslation with active retry on low back-translation similarity.
+    4. Reading-speed (CPS) shortening and deterministic tag/typography cleanup.
+  - Severe QE failure (>20% untranslated or alignment mismatch) writes `<stem>.ru.srt.draft` (`needs_review`) and holds back Emby sync.
+  - Forced re-translate and upgrades keep a `.bak` backup and bypass Translation Memory reads.
+- **Option A "Kinozal" Web UI:** zero Node build step, modular `templates/index.html` + `static/styles.css` + `static/app.js`, backend poster proxy, floating bottom live SSE bar, series glossary drawer, RU/EN toggle.
+- **Notifications:** Emby (`/Library/Media/Updated`) and optional Telegram Bot API alerts.
+
+---
+
+## 📊 RTX 3060 (12 GB) Benchmark & Real A/B Result (`num_ctx=8192`)
+
+| Model | Time (incl. cold load) | Speed | ETA 1000 lines | Untrans. | Tags | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `qwen3.5:9b` | `85.6s` | `1.40 lines/s` | `713s` | `0/120` | `90%` | Strong editor & QE judge; stiffer slang |
+| **`gemma4:12b`** | **`77.5s`** | **`1.55 lines/s`** | **`646s`** | `1/120` | **`98%`** | Natural dialogue, **`64–78 t/s`** on GPU |
+
+On a 710-line episode (`MobLand`-style crime drama, ~10 min total):
+- `<i>He wants a sit.</i>` → *«Он хочет сесть.»* (v1) → **«Он хочет встречу.»** (v2)
+- `<i>You know what I have to do now.</i>` → *«Теперь я знаю, что делать.»* (v1) → **«Ты знаешь, что мне теперь делать?»** (v2)
+- `out the corner of me eye...` → *«боковым глазом...»* (v1) → **«краем глаза...»** (v2)
+
+---
+
+## 🛠 Other Deployment Options
+
+### From Source (Python 3.11+)
 
 ```bash
 python -m venv .venv
@@ -30,24 +78,28 @@ cp config.example.json data/config.json
 python app.py --serve
 ```
 
-Open `http://localhost:5055`.
-
-### Docker
+### Docker Compose
 
 ```bash
 mkdir -p data && chown 1000:1000 data  # Linux bind-mount for non-root UID 1000
 docker compose up -d --build
 ```
 
-### Model Benchmark
+### Windows Service (NSSM)
+
+```powershell
+.\scripts\deploy_windows_nssm.ps1 -InstallDir "C:\Tools\ollama-subtitle-translator" -Port 5055
+```
+
+### Benchmark & Tests
 
 ```bash
 python scripts/benchmark_models.py --srt sample.srt --models qwen3.5:9b gemma4:12b --url http://127.0.0.1:11434
-```
-
-### Tests
-
-```bash
 pip install -r requirements-dev.txt
-python -m pytest -v
+python -m pytest -q
+node --check static/app.js
 ```
+
+## License
+
+[MIT](LICENSE)

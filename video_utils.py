@@ -20,8 +20,11 @@ from dataclasses import dataclass
 
 logger = logging.getLogger("video-utils")
 
-# Directory for auto-downloaded ffmpeg binaries
-FFMPEG_BIN_DIR = Path(__file__).parent / "ffmpeg_bin"
+# Directory for auto-downloaded / bundled ffmpeg binaries
+if getattr(sys, "frozen", False):
+    FFMPEG_BIN_DIR = Path(sys.executable).resolve().parent / "bin"
+else:
+    FFMPEG_BIN_DIR = Path(__file__).parent / "ffmpeg_bin"
 
 # Codecs that can be extracted as text-based SRT
 TEXT_CODECS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -134,11 +137,13 @@ def ensure_ffmpeg() -> bool:
 
 
 def check_ffmpeg_available() -> bool:
-    """Check if ffmpeg and ffprobe are on PATH (includes ffmpeg_bin dir)."""
-    # Always include local ffmpeg_bin in PATH check
-    bin_str = str(FFMPEG_BIN_DIR)
-    if FFMPEG_BIN_DIR.exists() and bin_str not in os.environ.get("PATH", ""):
-        os.environ["PATH"] = bin_str + os.pathsep + os.environ.get("PATH", "")
+    """Check if ffmpeg and ffprobe are on PATH (includes bundled/env bin dirs)."""
+    for cand in (FFMPEG_BIN_DIR, Path(os.environ["FFMPEG_DIR"]) if os.environ.get("FFMPEG_DIR") else None):
+        if cand is None or not cand.exists():
+            continue
+        bin_str = str(cand)
+        if bin_str not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = bin_str + os.pathsep + os.environ.get("PATH", "")
     return shutil.which("ffprobe") is not None and shutil.which("ffmpeg") is not None
 
 

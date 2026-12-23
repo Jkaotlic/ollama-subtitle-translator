@@ -19,7 +19,52 @@ import requests
 import logging
 import tempfile
 
-app = Flask(__name__)
+def _resolve_runtime_paths(
+    frozen: bool,
+    meipass: Optional[str],
+    exe_path: Path,
+    env: dict,
+    is_windows: bool,
+) -> tuple[Path, Path, Optional[Path]]:
+    """Resolve (resource_dir, data_dir, bundled_bin_dir) for source and frozen runs."""
+    override_data = (env.get("SUBFORGE_DATA_DIR") or "").strip()
+    if frozen:
+        resource_dir = Path(meipass) if meipass else exe_path.parent
+        bundled_bin_dir: Optional[Path] = exe_path.parent / "bin"
+        if override_data:
+            data_dir = Path(override_data)
+        elif is_windows:
+            base = Path(env.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+            data_dir = base / "SubForge" / "data"
+        else:
+            xdg = env.get("XDG_DATA_HOME") or ""
+            base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
+            data_dir = base / "SubForge" / "data"
+        return resource_dir, data_dir, bundled_bin_dir
+
+    app_dir = exe_path.parent
+    data_dir = Path(override_data) if override_data else (app_dir / "data")
+    return app_dir, data_dir, None
+
+
+_IS_FROZEN = bool(getattr(sys, "frozen", False))
+_RESOURCE_DIR, _RESOLVED_DATA_DIR, _BUNDLED_BIN_DIR = _resolve_runtime_paths(
+    frozen=_IS_FROZEN,
+    meipass=getattr(sys, "_MEIPASS", None),
+    exe_path=Path(sys.executable if _IS_FROZEN else __file__).resolve(),
+    env=dict(os.environ),
+    is_windows=(os.name == "nt"),
+)
+if _BUNDLED_BIN_DIR is not None and _BUNDLED_BIN_DIR.exists():
+    _bin_str = str(_BUNDLED_BIN_DIR)
+    if _bin_str not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = _bin_str + os.pathsep + os.environ.get("PATH", "")
+
+app = Flask(
+    __name__,
+    template_folder=str(_RESOURCE_DIR / "templates"),
+    static_folder=str(_RESOURCE_DIR / "static"),
+)
 
 # Configure structured logging
 LOG_FORMAT = os.environ.get(
@@ -956,7 +1001,9 @@ from subforge.integrations import EmbyClient, RadarrClient, SonarrClient, Telegr
 from subforge.library import LibraryScanner  # noqa: E402
 from subforge.queue_worker import EventBus, QueueWorker  # noqa: E402
 
-_DATA_DIR = Path(os.environ.get("SUBFORGE_DATA_DIR", str(Path(__file__).parent / "data")))
+if _IS_FROZEN and "SUBFORGE_DATA_DIR" not in os.environ:
+    os.environ["SUBFORGE_DATA_DIR"] = str(_RESOLVED_DATA_DIR)
+_DATA_DIR = Path(os.environ.get("SUBFORGE_DATA_DIR", str(_RESOLVED_DATA_DIR)))
 _CONFIG_PATH = Path(os.environ.get("SUBFORGE_CONFIG_PATH", str(_DATA_DIR / "config.json")))
 _v2_cfg = load_config(_CONFIG_PATH)
 _v2_data_dir = Path(_v2_cfg.data_dir) if _v2_cfg.data_dir else _DATA_DIR
@@ -1010,8 +1057,23 @@ if os.environ.get("SUBFORGE_START_WORKER", "0") == "1":
 if __name__ == "__main__":
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", 5055))
-    use_waitress = os.environ.get("USE_WAITRESS", "0").lower() in ("1", "true", "yes") or "--serve" in sys.argv
+    use_waitress = (
+        _IS_FROZEN
+        or os.environ.get("USE_WAITRESS", "0").lower() in ("1", "true", "yes")
+        or "--serve" in sys.argv
+    )
+    open_browser = (
+        os.environ.get("SUBFORGE_OPEN_BROWSER", "0").lower() in ("1", "true", "yes")
+        or "--open-browser" in sys.argv
+    )
     print(f"SubForge listening on http://{host}:{port} (waitress={use_waitress})")
+
+    if open_browser:
+        import webbrowser
+        _browser_url = f"http://127.0.0.1:{port}"
+        _t = threading.Timer(1.2, lambda: webbrowser.open(_browser_url))
+        _t.daemon = True
+        _t.start()
 
     subforge_ctx.worker.start()
     scan_thread = threading.Thread(target=_periodic_scan_loop, name="subforge-scanner", daemon=True)
