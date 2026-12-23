@@ -551,8 +551,66 @@ def validate_translation(original: str, translated: str, target_lang: str = "") 
     return True
 
 
+@dataclass
+class QualityReport:
+    """Structured quality verification summary produced after translation."""
+    total: int
+    weak_count: int
+    untranslated_count: int
+    untranslated_ratio: float
+    avg_score: float
+    alignment_failed: bool
+    sample_pairs: List[Dict[str, str]]
+    warnings: List[str]
+
+
+def build_quality_report(
+    originals: List[str],
+    translations: List[str],
+    scores: Optional[List[int]] = None,
+    target_lang: str = "Russian",
+    alignment_failed: bool = False,
+    warnings: Optional[List[str]] = None,
+    max_samples: int = 4,
+) -> QualityReport:
+    """Compute untranslated ratio, average QE score, and sample EN->target pairs."""
+    total = min(len(originals), len(translations))
+    if total == 0:
+        return QualityReport(
+            total=0, weak_count=0, untranslated_count=0, untranslated_ratio=0.0,
+            avg_score=0.0, alignment_failed=alignment_failed, sample_pairs=[],
+            warnings=list(warnings or []),
+        )
+    untranslated = 0
+    samples: List[Dict[str, str]] = []
+    for i in range(total):
+        orig = originals[i]
+        tr = translations[i]
+        if not tr or not tr.strip() or seems_untranslated(orig, tr, target_lang):
+            untranslated += 1
+        elif len(samples) < max_samples and len(orig.strip()) >= 12:
+            samples.append({"source": orig.strip(), "target": tr.strip()})
+    eff_scores = scores[:total] if scores and len(scores) >= total else [5] * total
+    weak = sum(1 for s in eff_scores if s < 3)
+    avg = sum(eff_scores) / total
+    warn_list = list(warnings or [])
+    if len(originals) != len(translations):
+        alignment_failed = True
+        warn_list.append(f"segment_count_mismatch:{len(originals)}!={len(translations)}")
+    return QualityReport(
+        total=total,
+        weak_count=weak,
+        untranslated_count=untranslated,
+        untranslated_ratio=untranslated / total,
+        avg_score=round(avg, 2),
+        alignment_failed=alignment_failed,
+        sample_pairs=samples,
+        warnings=warn_list,
+    )
+
+
 class Translator:
-    """Переводчик через Ollama + Translating Gemma"""
+    """Переводчик через Ollama или OpenAI-совместимый локальный сервер."""
 
     # Default auxiliary model for analysis/glossary/QE (general-purpose, reasoning-capable)
     DEFAULT_AUX_MODEL = "qwen3.5:9b"
@@ -565,13 +623,21 @@ class Translator:
                  context_window: int = 3,
                  genre: str = "",
                  aux_model: str = "",
-                 tm_path: Optional[Path] = None):
+                 tm_path: Optional[Path] = None,
+                 main_provider=None,
+                 aux_provider=None,
+                 skip_tm_read: bool = False,
+                 unload_between_stages: bool = True):
         self.model = model
         self.target_lang = target_lang
         self.source_lang = source_lang  # пустая строка = автоопределение
         self.base_url = ollama_url
         self.context = context
         self.temperature = float(temperature)
+        self.main_provider = main_provider
+        self.aux_provider = aux_provider if aux_provider is not None else main_provider
+        self.skip_tm_read = bool(skip_tm_read)
+        self.unload_between_stages = bool(unload_between_stages)
         # Persistent HTTP session for connection pooling (reuses TCP connections)
         self._session = requests.Session()
 
@@ -607,38 +673,33 @@ class Translator:
             except sqlite3.Error as e:
                 logger.warning("Failed to open Translation Memory at %s: %s", tm_path, e)
 
-        # Quick connectivity check — always validate model availability regardless of TTY.
-        # Raises RuntimeError (caught by except Exception in worker) instead of sys.exit
-        # (which raises SystemExit, a BaseException, and silently kills worker threads).
-        try:
-            resp = self._session.get(f"{self.base_url}/api/tags", timeout=3)
-            if resp.status_code != 200:
-                raise Exception("Ollama не отвечает")
-            # Verify model availability — always, regardless of TTY. If missing, raise
-            # RuntimeError so the worker/CLI catches it and surfaces a clean error
-            # instead of dying silently via sys.exit.
-            available = [m["name"] for m in resp.json().get("models", [])]
-            if not any(model in m for m in available):
-                raise RuntimeError(
-                    f"Модель {model} не найдена в Ollama. Доступные: {available}. "
-                    f"Запустите: ollama pull {model}"
-                )
-            if self.two_pass and self.review_model != model:
-                if not any(self.review_model in m for m in available):
+        # Quick connectivity check — skipped when caller injects a custom LLMProvider.
+        if self.main_provider is None:
+            try:
+                resp = self._session.get(f"{self.base_url}/api/tags", timeout=3)
+                if resp.status_code != 200:
+                    raise Exception("Ollama не отвечает")
+                available = [m["name"] for m in resp.json().get("models", [])]
+                if not any(model in m for m in available):
                     raise RuntimeError(
-                        f"Review-модель {self.review_model} не найдена. "
-                        f"Запустите: ollama pull {self.review_model}"
+                        f"Модель {model} не найдена в Ollama. Доступные: {available}. "
+                        f"Запустите: ollama pull {model}"
                     )
-            # Aux-model fallback is a softer path — warn + downgrade, don't fail.
-            if self.aux_model != model and not any(self.aux_model in m for m in available):
-                logger.warning(
-                    "aux_model %s not found — falling back to main model %s "
-                    "(analysis/glossary/QE will use main model)",
-                    self.aux_model, model,
-                )
-                self.aux_model = model
-        except requests.exceptions.ConnectionError:
-            raise RuntimeError("Ollama не запущен! Запустите: ollama serve")
+                if self.two_pass and self.review_model != model:
+                    if not any(self.review_model in m for m in available):
+                        raise RuntimeError(
+                            f"Review-модель {self.review_model} не найдена. "
+                            f"Запустите: ollama pull {self.review_model}"
+                        )
+                if self.aux_model != model and not any(self.aux_model in m for m in available):
+                    logger.warning(
+                        "aux_model %s not found — falling back to main model %s "
+                        "(analysis/glossary/QE will use main model)",
+                        self.aux_model, model,
+                    )
+                    self.aux_model = model
+            except requests.exceptions.ConnectionError:
+                raise RuntimeError("Ollama не запущен! Запустите: ollama serve")
 
         logger.info("Translator ready: model=%s aux=%s lang=%s two_pass=%s glossary_entries=%d",
                      model, self.aux_model, target_lang, two_pass, len(self.glossary))
@@ -831,8 +892,8 @@ class Translator:
             self._cache_hits += 1
             logger.debug("cache: exact hit #%d for '%s'", self._cache_hits, key[:40])
             return self._cache[key]
-        # Persistent TM lookup (exact match across sessions)
-        if self._tm is not None:
+        # Persistent TM lookup (exact match across sessions; skipped when force re-translating)
+        if self._tm is not None and not self.skip_tm_read:
             tm_hit = self._tm.lookup(text, self.target_lang, self.model)
             if tm_hit:
                 self._cache[key] = tm_hit  # promote to in-memory cache
@@ -898,25 +959,72 @@ class Translator:
             parts.append(glossary_block)
         return "\n".join(parts)
 
-    def _unload_model(self, model_name: str) -> None:
-        """Unload a model from Ollama VRAM to free space for another model."""
+    def _unload_model(self, model_name: str, provider=None) -> None:
+        """Unload ONLY the explicitly named model from VRAM."""
+        target = (model_name or "").strip()
+        if not target:
+            return
+        prov = provider
+        if prov is None:
+            if target == self.aux_model and self.aux_provider is not None:
+                prov = self.aux_provider
+            elif self.main_provider is not None:
+                prov = self.main_provider
+        if prov is not None:
+            try:
+                prov.unload(target)
+            except Exception as e:
+                logger.warning("Failed to unload model %s via provider: %s", target, e)
+            return
         try:
             self._session.post(f"{self.base_url}/api/generate",
-                               json={"model": model_name, "prompt": "", "keep_alive": 0},
+                               json={"model": target, "prompt": "", "keep_alive": 0},
                                timeout=30)
-            logger.info("Unloaded model %s from VRAM", model_name)
+            logger.info("Unloaded model %s from VRAM", target)
         except Exception as e:
-            logger.warning("Failed to unload model %s: %s", model_name, e)
+            logger.warning("Failed to unload model %s: %s", target, e)
+
+    def unload_own_models(self) -> None:
+        """Unload ONLY this Translator's own main/aux models (leaves unrelated models resident)."""
+        seen = set()
+        for m, prov in ((self.model, self.main_provider), (self.aux_model, self.aux_provider)):
+            key = (m, id(prov))
+            if m and key not in seen:
+                seen.add(key)
+                self._unload_model(m, provider=prov)
 
     def _call_llm(self, system: str, user: str, model: Optional[str] = None,
                   timeout: int = 120, attempts: int = 3,
                   num_ctx: Optional[int] = None) -> Optional[str]:
-        """Send a chat request to Ollama and return the response text.
+        """Send a chat request to the configured provider (or native Ollama fallback).
 
         num_ctx defaults to 8192 — Ollama's built-in default of 2048 truncates
         large batch chunks and produces empty/misaligned output.
         """
         use_model = model or self.model
+        use_ctx = int(num_ctx) if num_ctx else self._default_num_ctx()
+        provider = self.aux_provider if (use_model == self.aux_model and self.aux_model != self.model) else self.main_provider
+        if provider is not None:
+            last_err: Optional[Exception] = None
+            for attempt in range(max(1, attempts)):
+                try:
+                    return provider.chat(
+                        system=system,
+                        user=user,
+                        model=use_model,
+                        temperature=float(self.temperature or 0.0),
+                        num_ctx=use_ctx,
+                        timeout=timeout,
+                    )
+                except Exception as exc:
+                    last_err = exc
+                    logger.warning("Provider call failed (attempt %d/%d, model=%s): %s",
+                                   attempt + 1, attempts, use_model, exc)
+                    if attempt + 1 < attempts:
+                        time.sleep(min(2.0 ** attempt, 8.0))
+            logger.error("Provider request failed after retries: model=%s err=%s", use_model, last_err)
+            return None
+
         # Disable thinking mode for Qwen3+ models (saves time and tokens)
         actual_user = user
         if "qwen3" in use_model.lower():
@@ -1086,7 +1194,7 @@ class Translator:
                     if scores[idx] is None:
                         scores[idx] = 3
 
-        if use_model != self.model:
+        if use_model != self.model and self.unload_between_stages:
             self._unload_model(use_model)
 
         final = [s if s is not None else 5 for s in scores]
