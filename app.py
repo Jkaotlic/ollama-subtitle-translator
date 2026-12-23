@@ -29,7 +29,7 @@ LOG_FORMAT = os.environ.get(
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(level=getattr(logging, LOG_LEVEL, logging.INFO), format=LOG_FORMAT)
 logger = logging.getLogger("srt-translator")
-app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024 * 1024  # 50GB (video files)
+app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500 MB (SEC-04: use library picker for large videos)
 
 # На Windows используем tempfile для корректного пути
 default_upload_dir = Path(tempfile.gettempdir()) / "srt_translator"
@@ -948,35 +948,103 @@ def download(task_id):
     )
 
 
+# Register SubForge v2 API blueprint (lazy/deterministic — background worker starts only on server run)
+from subforge.api_v2 import AppContext, create_api_v2_blueprint  # noqa: E402
+from subforge.config import load_config  # noqa: E402
+from subforge.db import StateStore  # noqa: E402
+from subforge.integrations import EmbyClient, RadarrClient, SonarrClient, TelegramNotifier  # noqa: E402
+from subforge.library import LibraryScanner  # noqa: E402
+from subforge.queue_worker import EventBus, QueueWorker  # noqa: E402
+
+_DATA_DIR = Path(os.environ.get("SUBFORGE_DATA_DIR", str(Path(__file__).parent / "data")))
+_CONFIG_PATH = Path(os.environ.get("SUBFORGE_CONFIG_PATH", str(_DATA_DIR / "config.json")))
+_v2_cfg = load_config(_CONFIG_PATH)
+_v2_data_dir = Path(_v2_cfg.data_dir) if _v2_cfg.data_dir else _DATA_DIR
+_v2_store = StateStore(_v2_data_dir / "subforge.db")
+_v2_bus = EventBus()
+_v2_radarr = RadarrClient(_v2_cfg.radarr)
+_v2_sonarr = SonarrClient(_v2_cfg.sonarr)
+_v2_emby = EmbyClient(_v2_cfg.emby)
+_v2_telegram = TelegramNotifier(_v2_cfg.telegram)
+_v2_scanner = LibraryScanner(_v2_cfg, _v2_store, radarr=_v2_radarr, sonarr=_v2_sonarr)
+_v2_worker = QueueWorker(_v2_cfg, _v2_store, _v2_bus, emby=_v2_emby, telegram=_v2_telegram)
+subforge_ctx = AppContext(
+    cfg=_v2_cfg,
+    config_path=_CONFIG_PATH,
+    store=_v2_store,
+    event_bus=_v2_bus,
+    scanner=_v2_scanner,
+    worker=_v2_worker,
+    radarr=_v2_radarr,
+    sonarr=_v2_sonarr,
+    emby=_v2_emby,
+    telegram=_v2_telegram,
+)
+app.register_blueprint(create_api_v2_blueprint(subforge_ctx))
+
+_periodic_scan_stop = threading.Event()
+
+
+def _periodic_scan_loop():
+    while not _periodic_scan_stop.is_set():
+        interval = max(1, int(subforge_ctx.cfg.scan_interval_minutes)) * 60
+        if _periodic_scan_stop.wait(timeout=interval):
+            break
+        if subforge_ctx.cfg.media_roots:
+            try:
+                stats = subforge_ctx.scanner.scan_all()
+                if stats.get("enqueued", 0) > 0:
+                    subforge_ctx.worker.wake()
+            except Exception as exc:
+                logger.warning("Periodic library scan failed: %s", exc)
+
+
+if os.environ.get("SUBFORGE_START_WORKER", "0") == "1":
+    subforge_ctx.worker.start()
+
+
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 8847))
-    print(f"🌐 Запуск на http://localhost:{port}")
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", 5055))
+    use_waitress = os.environ.get("USE_WAITRESS", "0").lower() in ("1", "true", "yes") or "--serve" in sys.argv
+    print(f"SubForge listening on http://{host}:{port} (waitress={use_waitress})")
+
+    subforge_ctx.worker.start()
+    scan_thread = threading.Thread(target=_periodic_scan_loop, name="subforge-scanner", daemon=True)
+    scan_thread.start()
+
     # Register signal handlers for graceful shutdown
     def _shutdown_handler(signum, frame):
         logger.info("Shutdown signal received: %s", signum)
+        _periodic_scan_stop.set()
         try:
-            # stop accepting new tasks
+            subforge_ctx.worker.stop(timeout=10)
+        except Exception:
+            pass
+        try:
             executor.shutdown(wait=False)
         except Exception:
             pass
 
-        # collect futures to wait on
         with tasks_lock:
             futures = [t.get("future") for t in tasks.values() if t.get("future") is not None]
         pending = [f for f in futures if f is not None and not f.done()]
         if pending:
             logger.info("Waiting up to %s seconds for %d running tasks", SHUTDOWN_TIMEOUT, len(pending))
             try:
-                done, not_done = concurrent.futures.wait(pending, timeout=SHUTDOWN_TIMEOUT)
+                concurrent.futures.wait(pending, timeout=SHUTDOWN_TIMEOUT)
             except Exception:
-                not_done = pending
-            # cancel remaining
-            for f in not_done:
+                pass
+            for f in pending:
                 try:
                     f.cancel()
                 except Exception:
                     pass
 
+        try:
+            subforge_ctx.store.close()
+        except Exception:
+            pass
         logger.info("Exiting")
         try:
             sys.exit(0)
@@ -987,11 +1055,14 @@ if __name__ == "__main__":
         signal.signal(signal.SIGINT, _shutdown_handler)
         signal.signal(signal.SIGTERM, _shutdown_handler)
     except Exception:
-        # signals may not be available on some platforms
         pass
 
     debug = os.environ.get("FLASK_DEBUG", "0").lower() in ("1", "true", "yes")
     try:
-        app.run(host="0.0.0.0", port=port, debug=debug)
+        if use_waitress:
+            from waitress import serve
+            serve(app, host=host, port=port, threads=8)
+        else:
+            app.run(host=host, port=port, debug=debug, use_reloader=False)
     except KeyboardInterrupt:
         _shutdown_handler(None, None)
