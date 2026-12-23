@@ -106,6 +106,31 @@ class RadarrClient(_ArrBaseClient):
             logger.warning("Radarr list_movies failed: %s", exc)
             return []
 
+    def get_movie_metadata(self, media_id: int) -> dict[str, Any]:
+        if not self.cfg.enabled or not self.base_url or not media_id:
+            return {}
+        try:
+            resp = self._session.get(
+                f"{self.base_url}/api/v3/movie/{int(media_id)}",
+                headers=self._headers(),
+                timeout=10,
+                allow_redirects=False,
+            )
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+            if not isinstance(data, dict):
+                return {}
+            return {
+                "title": str(data.get("title") or "").strip(),
+                "year": data.get("year"),
+                "genres": [str(g).strip() for g in (data.get("genres") or []) if g],
+                "overview": str(data.get("overview") or "").strip()[:600],
+            }
+        except Exception as exc:
+            logger.debug("Radarr get_movie_metadata(%s) failed: %s", media_id, exc)
+            return {}
+
 
 class SonarrClient(_ArrBaseClient):
     """Minimal Sonarr API v3 client."""
@@ -138,6 +163,7 @@ class SonarrClient(_ArrBaseClient):
                 params={"seriesId": int(series_id)},
                 headers=self._headers(),
                 timeout=15,
+                allow_redirects=False,
             )
             if resp.status_code != 200:
                 return []
@@ -146,6 +172,92 @@ class SonarrClient(_ArrBaseClient):
         except Exception as exc:
             logger.warning("Sonarr list_episodes(%s) failed: %s", series_id, exc)
             return []
+
+    def get_series_metadata(
+        self,
+        series_id: int,
+        season: int | None = None,
+        episode: int | None = None,
+    ) -> dict[str, Any]:
+        if not self.cfg.enabled or not self.base_url or not series_id:
+            return {}
+        try:
+            resp = self._session.get(
+                f"{self.base_url}/api/v3/series/{int(series_id)}",
+                headers=self._headers(),
+                timeout=10,
+                allow_redirects=False,
+            )
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+            if not isinstance(data, dict):
+                return {}
+            meta: dict[str, Any] = {
+                "title": str(data.get("title") or "").strip(),
+                "year": data.get("year"),
+                "genres": [str(g).strip() for g in (data.get("genres") or []) if g],
+                "overview": str(data.get("overview") or "").strip()[:600],
+                "episode_title": "",
+                "episode_overview": "",
+            }
+            if season is not None and episode is not None:
+                for ep in self.list_episodes(int(series_id)):
+                    if ep.get("seasonNumber") == int(season) and ep.get("episodeNumber") == int(episode):
+                        meta["episode_title"] = str(ep.get("title") or "").strip()
+                        meta["episode_overview"] = str(ep.get("overview") or "").strip()[:600]
+                        break
+            return meta
+        except Exception as exc:
+            logger.debug("Sonarr get_series_metadata(%s) failed: %s", series_id, exc)
+            return {}
+
+
+_GENRE_MAP = {
+    "crime": "crime",
+    "gangster": "crime",
+    "mafia": "crime",
+    "noir": "crime",
+    "comedy": "comedy",
+    "drama": "drama",
+    "anime": "anime",
+    "animation": "anime",
+    "documentary": "documentary",
+    "action": "action",
+    "thriller": "action",
+    "horror": "horror",
+}
+
+
+def build_media_context(meta: dict[str, Any]) -> tuple[str, str]:
+    """Build compact prompt context text and mapped genre key from *arr metadata."""
+    if not meta or not isinstance(meta, dict):
+        return "", ""
+    parts: list[str] = []
+    title = str(meta.get("title") or "").strip()
+    year = meta.get("year")
+    if title:
+        parts.append(f"Title: {title} ({year})" if year else f"Title: {title}")
+    genres = [str(g).strip() for g in (meta.get("genres") or []) if g]
+    if genres:
+        parts.append(f"Genres: {', '.join(genres)}")
+    overview = str(meta.get("overview") or "").strip()
+    if overview:
+        parts.append(f"Synopsis: {overview[:600]}")
+    ep_title = str(meta.get("episode_title") or "").strip()
+    ep_overview = str(meta.get("episode_overview") or "").strip()
+    if ep_title:
+        parts.append(f"Episode: {ep_title}")
+    if ep_overview:
+        parts.append(f"Episode synopsis: {ep_overview[:600]}")
+
+    mapped_genre = ""
+    for g in genres:
+        key = _GENRE_MAP.get(g.lower())
+        if key:
+            mapped_genre = key
+            break
+    return "\n".join(parts), mapped_genre
 
 
 class EmbyClient:

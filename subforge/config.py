@@ -216,6 +216,9 @@ class AppConfig:
     tm_max_entries: int = 100000
     use_tm: bool = True
     use_auto_glossary: bool = True
+    use_context_analysis: bool = True
+    use_polish_pass: bool = True
+    translation_style: Literal["natural", "uncensored", "neutral"] = "natural"
     use_llm_judge: bool = True
     use_back_translation: bool = False
     max_cps: float = 25.0
@@ -326,6 +329,13 @@ def load_config(path: Path) -> AppConfig:
         tm_max_entries=max(1000, int(raw.get("tm_max_entries", 100000))),
         use_tm=bool(raw.get("use_tm", True)),
         use_auto_glossary=bool(raw.get("use_auto_glossary", True)),
+        use_context_analysis=bool(raw.get("use_context_analysis", True)),
+        use_polish_pass=bool(raw.get("use_polish_pass", True)),
+        translation_style=(
+            str(raw.get("translation_style", "natural")).strip().lower()
+            if str(raw.get("translation_style", "natural")).strip().lower() in ("natural", "uncensored", "neutral")
+            else "natural"
+        ),
         use_llm_judge=bool(raw.get("use_llm_judge", True)),
         use_back_translation=bool(raw.get("use_back_translation", False)),
         max_cps=max(10.0, float(raw.get("max_cps", 25.0))),

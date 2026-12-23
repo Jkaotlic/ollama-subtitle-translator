@@ -63,6 +63,12 @@
       stage_translate: "Перевод",
       stage_verify: "Сверка (QE)",
       stage_notify: "Emby",
+      style_label: "Стиль перевода",
+      style_natural: "Естественный (разговорный)",
+      style_uncensored: "Без цензуры (18+, мат)",
+      style_neutral: "Нейтральный",
+      opt_context: "Анализ контекста и сюжета",
+      opt_polish: "Редакторский проход (aux LLM)",
     },
     en: {
       tab_library: "Library",
@@ -124,6 +130,12 @@
       stage_translate: "Translate",
       stage_verify: "Verify (QE)",
       stage_notify: "Emby",
+      style_label: "Translation style",
+      style_natural: "Natural (conversational)",
+      style_uncensored: "Uncensored (18+, profanity)",
+      style_neutral: "Neutral",
+      opt_context: "Context & synopsis analysis",
+      opt_polish: "Editor polish pass (aux LLM)",
     },
   };
 
@@ -441,6 +453,15 @@
           </div>
           <label class="check-row"><input type="checkbox" name="auto_translate_new_only" ${s.auto_translate_new_only ? "checked" : ""} /><span>auto_translate_new_only</span></label>
           <label class="check-row"><input type="checkbox" name="skip_if_target_audio" ${s.skip_if_target_audio ? "checked" : ""} /><span>skip_if_target_audio</span></label>
+          <div class="field"><label>${escapeHtml(t("style_label"))}</label>
+            <select name="translation_style" class="select">
+              <option value="natural" ${(s.translation_style || "natural") === "natural" ? "selected" : ""}>${escapeHtml(t("style_natural"))}</option>
+              <option value="uncensored" ${s.translation_style === "uncensored" ? "selected" : ""}>${escapeHtml(t("style_uncensored"))}</option>
+              <option value="neutral" ${s.translation_style === "neutral" ? "selected" : ""}>${escapeHtml(t("style_neutral"))}</option>
+            </select>
+          </div>
+          <label class="check-row"><input type="checkbox" name="use_context_analysis" ${s.use_context_analysis !== false ? "checked" : ""} /><span>${escapeHtml(t("opt_context"))}</span></label>
+          <label class="check-row"><input type="checkbox" name="use_polish_pass" ${s.use_polish_pass !== false ? "checked" : ""} /><span>${escapeHtml(t("opt_polish"))}</span></label>
           <label class="check-row"><input type="checkbox" name="use_llm_judge" ${s.use_llm_judge ? "checked" : ""} /><span>LLM-as-judge QE</span></label>
           <label class="check-row"><input type="checkbox" name="use_back_translation" ${s.use_back_translation ? "checked" : ""} /><span>Back-translation</span></label>
           <div class="field" style="margin-top:8px">
@@ -885,6 +906,9 @@
         target_lang: f.target_lang.value.trim(),
         auto_translate_new_only: f.auto_translate_new_only.checked,
         skip_if_target_audio: f.skip_if_target_audio.checked,
+        use_context_analysis: f.use_context_analysis.checked,
+        use_polish_pass: f.use_polish_pass.checked,
+        translation_style: f.translation_style.value,
         use_llm_judge: f.use_llm_judge.checked,
         use_back_translation: f.use_back_translation.checked,
         ui_lang: state.lang,

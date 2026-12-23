@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import queue
@@ -15,7 +16,7 @@ from typing import Any, Callable
 
 from subforge.config import AppConfig, validate_path_in_roots
 from subforge.db import StateStore
-from subforge.integrations import EmbyClient, TelegramNotifier
+from subforge.integrations import EmbyClient, RadarrClient, SonarrClient, TelegramNotifier, build_media_context
 from subforge.media_probe import normalize_lang
 from subforge.providers import create_provider
 import translate_srt as ts
@@ -104,6 +105,8 @@ class QueueWorker:
         event_bus: EventBus,
         emby: EmbyClient | None = None,
         telegram: TelegramNotifier | None = None,
+        radarr: RadarrClient | None = None,
+        sonarr: SonarrClient | None = None,
         translator_factory: Callable[..., Any] | None = None,
     ) -> None:
         self.cfg = cfg
@@ -111,6 +114,8 @@ class QueueWorker:
         self.event_bus = event_bus
         self.emby = emby
         self.telegram = telegram
+        self.radarr = radarr
+        self.sonarr = sonarr
         self._translator_factory = translator_factory or ts.Translator
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
@@ -246,10 +251,26 @@ class QueueWorker:
             if self._is_cancelled(job_id):
                 return self._finish_cancelled(job_id, item_id)
 
-            # Stage 2: Glossary & Context
-            self._emit(job_id, item_id, "glossary", 22, "Loading series glossary and LLM providers")
+            # Stage 2: Metadata, Glossary & Context (Phase A — main_llm stays warm)
+            self._emit(job_id, item_id, "glossary", 22, "Loading metadata, series glossary, and LLM providers")
             series_key = item.get("series_key") or ""
             glossary = self.store.get_glossary(series_key) if series_key else {}
+
+            meta: dict[str, Any] = {}
+            try:
+                src_app = item.get("source_app") or ""
+                media_id = item.get("media_id")
+                if src_app == "radarr" and self.radarr is not None and media_id:
+                    meta = self.radarr.get_movie_metadata(int(media_id))
+                elif src_app == "sonarr" and self.sonarr is not None and media_id:
+                    meta = self.sonarr.get_series_metadata(
+                        int(media_id),
+                        season=item.get("season"),
+                        episode=item.get("episode"),
+                    )
+            except Exception as exc:
+                logger.debug("Metadata fetch skipped for item %s: %s", item_id, exc)
+            media_context, mapped_genre = build_media_context(meta)
 
             main_provider = create_provider(self.cfg.main_llm)
             same_provider = (
@@ -274,8 +295,18 @@ class QueueWorker:
                 "skip_tm_read": bool(job.get("skip_tm_read") or job.get("force")),
                 "unload_between_stages": self.cfg.unload_between_stages,
                 "num_ctx": self.cfg.main_llm.num_ctx,
+                "context": media_context,
+                "genre": mapped_genre,
+                "translation_style": self.cfg.translation_style,
             }
             translator = self._translator_factory(**t_kwargs)
+
+            if self.cfg.use_context_analysis and hasattr(translator, "analyze_context"):
+                try:
+                    self._emit(job_id, item_id, "glossary", 24, "Analyzing dialogue context and tone")
+                    translator.analyze_context(originals)
+                except Exception as exc:
+                    warnings.append(f"context_analysis_failed: {exc}")
 
             if self.cfg.use_auto_glossary and series_key:
                 try:
@@ -291,11 +322,11 @@ class QueueWorker:
             if self._is_cancelled(job_id):
                 return self._finish_cancelled(job_id, item_id)
 
-            # Stage 3: Translate
+            # Stage 3: Translate (Phase A — main_llm)
             self._emit(job_id, item_id, "translate", 32, f"Translating {len(originals)} segment(s) with {self.cfg.main_llm.model}")
 
             def _on_prog(done: int, total: int) -> None:
-                pct = 32.0 + (48.0 * done / max(1, total))
+                pct = 32.0 + (45.0 * done / max(1, total))
                 self._emit(job_id, item_id, "translate", pct)
 
             translations = translator.translate_batch(
@@ -308,24 +339,51 @@ class QueueWorker:
             if self._is_cancelled(job_id):
                 return self._finish_cancelled(job_id, item_id)
 
-            # Stage 4: Verify (QE + retranslate weak + CPS + failure gate)
-            self._emit(job_id, item_id, "verify", 82, "Running quality verification (QE)")
+            # Transition Phase A -> Phase B: unload main_llm once before loading aux_llm
+            dual_models = bool(self.cfg.aux_llm.model and self.cfg.aux_llm.model != self.cfg.main_llm.model)
+            if dual_models and self.cfg.unload_between_stages and hasattr(translator, "_unload_model"):
+                translator._unload_model(self.cfg.main_llm.model, provider=main_provider)
+
+            # Stage 4: Polish + Cross-Model Verify + CPS + Normalize (Phase B — aux_llm)
+            if self.cfg.use_polish_pass and hasattr(translator, "polish_batch"):
+                try:
+                    self._emit(job_id, item_id, "verify", 80, f"Polishing subtitles with {self.cfg.aux_llm.model}")
+                    translations = translator.polish_batch(originals, translations)
+                except Exception as exc:
+                    warnings.append(f"polish_pass_failed: {exc}")
+
+            if self._is_cancelled(job_id):
+                return self._finish_cancelled(job_id, item_id)
+
+            self._emit(job_id, item_id, "verify", 86, "Running cross-model quality verification (QE)")
             scores = translator.estimate_quality(
                 originals,
                 translations,
                 use_llm_judge=self.cfg.use_llm_judge,
             )
-            weak_initial = sum(1 for s in scores if s < 3)
-            if weak_initial > 0:
-                self._emit(job_id, item_id, "verify", 88, f"Retranslating {weak_initial} weak segment(s)")
-                translations = translator.retranslate_weak(
-                    originals,
-                    translations,
-                    scores,
-                    threshold=3,
-                    use_back_translation=self.cfg.use_back_translation,
-                )
-                scores = translator.estimate_quality(originals, translations, use_llm_judge=False)
+            weak_indices = [i for i, s in enumerate(scores) if s < 3]
+            if weak_indices:
+                self._emit(job_id, item_id, "verify", 90, f"Retranslating {len(weak_indices)} weak segment(s)")
+                rt_kwargs: dict[str, Any] = {
+                    "threshold": 3,
+                    "use_back_translation": self.cfg.use_back_translation,
+                }
+                if dual_models:
+                    try:
+                        sig = inspect.signature(translator.retranslate_weak)
+                        if "use_aux_for_small" in sig.parameters or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        ):
+                            rt_kwargs["use_aux_for_small"] = True
+                    except (TypeError, ValueError):
+                        pass
+                translations = translator.retranslate_weak(originals, translations, scores, **rt_kwargs)
+                # Re-score ONLY the retranslated segments so avg_score stays honest (never fake 5.0!)
+                re_origs = [originals[i] for i in weak_indices]
+                re_trans = [translations[i] for i in weak_indices]
+                re_scores = translator.estimate_quality(re_origs, re_trans, use_llm_judge=self.cfg.use_llm_judge)
+                for idx, new_sc in zip(weak_indices, re_scores):
+                    scores[idx] = new_sc
 
             if self.cfg.max_cps > 0 and hasattr(translator, "_shorten"):
                 try:
@@ -334,6 +392,9 @@ class QueueWorker:
                     )
                 except Exception as exc:
                     warnings.append(f"cps_validation_skipped: {exc}")
+
+            target_display = _lang_display(self.cfg.target_lang)
+            translations = [ts.normalize_subtitle_text(tr, target_display) for tr in translations]
 
             report = (
                 getattr(translator, "_report", None)

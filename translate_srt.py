@@ -135,11 +135,53 @@ GENRE_PROMPTS = {
         "This is an action film. Keep dialogue punchy and concise. "
         "Preserve intensity and urgency of exclamations."
     ),
+    "crime": (
+        "This is a crime drama. Use sharp, laconic dialogue and natural underworld/street slang "
+        "(e.g. 'a sit' / 'sit-down' = встреча/сходка, 'a tell' = выдать себя, 'lads' = парни/ребята). "
+        "Preserve menace, dry humor, and character hierarchy."
+    ),
     "horror": (
         "This is a horror film. Maintain suspense, tension, and eerie tone. "
         "Preserve whispers, screams, and dramatic pauses."
     ),
 }
+
+STYLE_PROMPTS = {
+    "natural": (
+        "Style: natural conversational subtitles. Use authentic spoken phrasing, idiomatic equivalents, "
+        "and natural profanity matching the scene's intensity without softening needlessly."
+    ),
+    "uncensored": (
+        "Style: uncensored 18+ localization. Preserve raw intensity, street slang, and strong profanity "
+        "faithfully using vivid natural equivalents in the target language (never sanitize swear words)."
+    ),
+    "neutral": (
+        "Style: neutral clean subtitles. Keep phrasing clear and natural while avoiding harsh profanity."
+    ),
+}
+
+_STRIP_TAG_ATTRS_RE = re.compile(r"<([ibu])\s+[^>]+>", re.IGNORECASE)
+_DOUBLE_DASH_RE = re.compile(r"(?<!-)\s*--\s*(?!>)")
+_GLUED_EMDASH_RE = re.compile(r"([а-яА-ЯёЁa-zA-Z0-9])—(\s*[а-яА-ЯёЁa-zA-Z])")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,!?;\:]|\.(?!\.))")
+
+
+def normalize_subtitle_text(text: str, target_lang: str = "Russian") -> str:
+    """Deterministic cleanup for LLM-generated subtitles (tags, dashes, spacing)."""
+    if not text:
+        return text
+    cleaned = _STRIP_TAG_ATTRS_RE.sub(lambda m: f"<{m.group(1).lower()}>", text)
+    is_ru = target_lang.lower().startswith(("ru", "рус"))
+    out_lines: List[str] = []
+    for line in cleaned.split("\n"):
+        if is_ru:
+            line = _DOUBLE_DASH_RE.sub(" — ", line)
+            line = _GLUED_EMDASH_RE.sub(lambda m: f"{m.group(1)} — {m.group(2).lstrip()}", line)
+            line = line.replace(" ...", "...").replace(" …", "…")
+            line = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", line)
+        line = re.sub(r"[ \t]{2,}", " ", line).strip()
+        out_lines.append(line)
+    return "\n".join(out_lines)
 
 
 def post_with_retry(url: str, json: dict, timeout: int = 120, attempts: int = 3,
@@ -628,7 +670,8 @@ class Translator:
                  aux_provider=None,
                  skip_tm_read: bool = False,
                  unload_between_stages: bool = True,
-                 num_ctx: Optional[int] = None):
+                 num_ctx: Optional[int] = None,
+                 translation_style: str = "natural"):
         self.model = model
         self.target_lang = target_lang
         self.source_lang = source_lang  # пустая строка = автоопределение
@@ -640,6 +683,8 @@ class Translator:
         self.skip_tm_read = bool(skip_tm_read)
         self.unload_between_stages = bool(unload_between_stages)
         self.num_ctx = int(num_ctx) if num_ctx else None
+        style = (translation_style or "natural").strip().lower()
+        self.translation_style = style if style in STYLE_PROMPTS else "natural"
         # Persistent HTTP session for connection pooling (reuses TCP connections)
         self._session = requests.Session()
 
@@ -789,7 +834,7 @@ class Translator:
         src = self.source_lang or "English"
         system_msg = "You are a professional translator. Output ONLY the translation, no explanations."
         user_msg = f"Translate the following from {self.target_lang} to {src}:\n\n{translated}"
-        result = self._call_llm(system_msg, user_msg, model=self.aux_model, attempts=1)
+        result = self._call_llm(system_msg, user_msg, model=self.aux_model, attempts=1, use_aux=True)
         return result or translated
 
     def analyze_context(self, texts: List[str]) -> str:
@@ -812,17 +857,21 @@ class Translator:
         system = (
             "You are a script analyst. Analyze the subtitle text below and provide a brief summary "
             "(max 200 words) covering:\n"
-            "- Main characters and their names\n"
+            "- Main characters, their names, and likely gender (for grammatical agreement)\n"
             "- Setting and themes\n"
             "- Tone and style (formal/informal, humorous/serious, etc.)\n"
-            "- Any recurring terms, slang, or jargon\n"
+            "- Any recurring terms, slang, or jargon (and how to interpret them in context)\n"
             "Output ONLY the analysis, nothing else."
         )
         from_part = f" (language: {self.source_lang})" if self.source_lang else ""
-        user = f"Subtitle text{from_part}:\n\n{sample}"
+        meta_block = f"Metadata:\n{self.context.strip()}\n\n" if self.context and self.context.strip() else ""
+        user = f"{meta_block}Subtitle text{from_part}:\n\n{sample}"
 
         use_model = self.aux_model if self._translation_only else None
-        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3, use_aux=True)
+        result = self._call_llm(
+            system, user, model=use_model, timeout=180, attempts=3,
+            use_aux=bool(self._translation_only),
+        )
         # Free VRAM after aux task so translation model can reload
         if use_model and use_model != self.model and self.unload_between_stages:
             self._unload_model(use_model, provider=self.aux_provider)
@@ -859,10 +908,14 @@ class Translator:
             f"Return a JSON object where keys are original terms and values are their translations.\n"
             f"Output ONLY valid JSON, nothing else. Example: {{\"Tony Stark\": \"Тони Старк\", \"SHIELD\": \"Щ.И.Т.\"}}"
         )
-        user = f"Subtitle text:\n\n{sample}"
+        meta_block = f"Metadata:\n{self.context.strip()}\n\n" if self.context and self.context.strip() else ""
+        user = f"{meta_block}Subtitle text:\n\n{sample}"
 
         use_model = self.aux_model if self._translation_only else None
-        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3, use_aux=True)
+        result = self._call_llm(
+            system, user, model=use_model, timeout=180, attempts=3,
+            use_aux=bool(self._translation_only),
+        )
         if use_model and use_model != self.model and self.unload_between_stages:
             self._unload_model(use_model, provider=self.aux_provider)
         if not result:
@@ -955,6 +1008,17 @@ class Translator:
         genre_instruction = GENRE_PROMPTS.get(self.genre, "")
         if genre_instruction:
             parts.append(genre_instruction)
+        style_instruction = STYLE_PROMPTS.get(self.translation_style, "")
+        if style_instruction:
+            parts.append(style_instruction)
+        if self.target_lang.lower().startswith(("ru", "рус")):
+            parts.append(
+                "Russian subtitle rules:\n"
+                "- Avoid literal English calques (e.g. 'out the corner of my eye' → 'краем глаза', not 'боковым глазом')\n"
+                "- Keep subject/pronouns exact ('You know what I have to do' → 'Ты знаешь, что мне делать', never swap you/I)\n"
+                "- Keep consistent 'ты'/'вы' and grammatical gender across a dialogue\n"
+                "- Use plain <i>, <b>, <u> tags without attributes (never <i class=...>)"
+            )
         if self.context and self.context.strip():
             parts.append(f"Context: {self.context.strip()}")
         if self._context_analysis and self._context_analysis.strip():
@@ -1169,19 +1233,20 @@ class Translator:
 
         use_model = self.aux_model
         batch_size = 15
+        ctx_line = f"\nShow/movie context:\n{self.context.strip()}\n" if self.context and self.context.strip() else ""
         for batch_start in range(0, len(ambiguous_indices), batch_size):
             batch_idxs = ambiguous_indices[batch_start:batch_start + batch_size]
             pairs = {str(i + 1): {"original": originals[idx], "translation": translations[idx]}
                      for i, idx in enumerate(batch_idxs)}
             system_msg = (
-                "You are a subtitle translation reviewer. Rate each translation from 1 to 5:\n"
-                "5 = excellent, natural, preserves meaning and tone\n"
+                "You are a strict subtitle translation reviewer. Rate each translation from 1 to 5:\n"
+                "5 = excellent, natural, preserves exact meaning, pronouns, and tone\n"
                 "4 = good, minor awkwardness but accurate\n"
-                "3 = acceptable, meaning mostly preserved but unnatural\n"
-                "2 = poor, meaning partially lost or significantly wrong\n"
+                "3 = acceptable, meaning preserved but slightly stiff\n"
+                "2 = poor, meaning/subject/pronoun inverted OR literal idiom calque OR wrong slang\n"
                 "1 = terrible, meaning lost or translation broken\n"
-                f"Target language: {self.target_lang}\n"
-                "Return ONLY valid JSON mapping each key to an integer score, e.g. {\"1\": 5, \"2\": 3}."
+                f"Target language: {self.target_lang}{ctx_line}\n"
+                "Return ONLY valid JSON mapping each key to an integer score, e.g. {\"1\": 5, \"2\": 2}."
             )
             user_msg = _json.dumps(pairs, ensure_ascii=False)
             result = self._call_llm(system_msg, user_msg, model=use_model,
@@ -1223,18 +1288,122 @@ class Translator:
                     len(final), weak, len(ambiguous_indices))
         return final
 
+    def polish_batch(self, originals: List[str], translations: List[str],
+                     chunk_size: int = 30, on_progress=None) -> List[str]:
+        """Cross-model sparse-diff editor pass over translated subtitles.
+
+        Runs on ``self.aux_model`` (use_aux=True) and asks the editor to return
+        ONLY indices that actually need fixes (empty dict ``{}`` if clean).
+        """
+        if not originals or not translations or len(originals) != len(translations):
+            return list(translations)
+        result = list(translations)
+        total = len(originals)
+        edited_count = 0
+        style_hint = STYLE_PROMPTS.get(self.translation_style, "")
+        ctx_parts = []
+        if self.context and self.context.strip():
+            ctx_parts.append(f"Metadata:\n{self.context.strip()}")
+        if self._context_analysis and self._context_analysis.strip():
+            ctx_parts.append(f"Content analysis:\n{self._context_analysis.strip()}")
+        g_block = self._glossary_block()
+        if g_block:
+            ctx_parts.append(g_block)
+        if style_hint:
+            ctx_parts.append(style_hint)
+        extra_ctx = ("\n\n" + "\n\n".join(ctx_parts)) if ctx_parts else ""
+
+        system_msg = (
+            f"You are a senior {self.target_lang} subtitle editor. Review each source/translation pair.\n"
+            "Fix ONLY real issues:\n"
+            "- Subject/pronoun/meaning inversions (e.g. 'you' vs 'I')\n"
+            "- Literal calques and awkward phrasing (use natural spoken target-language idioms)\n"
+            "- Slang/jargon mistranslations in context\n"
+            "- Inconsistent formal/informal address ('ты'/'вы') or gender agreement\n"
+            "Return a sparse JSON object containing ONLY the numeric keys that need changes "
+            "(e.g. {\"3\": \"corrected subtitle\"}). Return {} if all lines in the chunk are already good.\n"
+            "Do NOT include explanations, markdown, or unchanged lines."
+            f"{extra_ctx}"
+        )
+
+        for start in range(0, total, max(1, int(chunk_size))):
+            end = min(total, start + max(1, int(chunk_size)))
+            payload = {
+                str(i - start + 1): {"src": originals[i], "tr": result[i]}
+                for i in range(start, end)
+            }
+            raw = self._call_llm(
+                system_msg,
+                _json.dumps(payload, ensure_ascii=False),
+                model=self.aux_model,
+                timeout=180,
+                attempts=2,
+                use_aux=True,
+            )
+            if raw:
+                try:
+                    txt = raw.strip()
+                    if txt.startswith("```"):
+                        txt = re.sub(r"^```(?:json)?\s*", "", txt)
+                        txt = re.sub(r"\s*```$", "", txt)
+                    match = re.search(r"\{.*\}", txt, re.DOTALL)
+                    if match:
+                        txt = match.group()
+                    parsed = _json.loads(txt)
+                    if isinstance(parsed, dict):
+                        for k, v in parsed.items():
+                            try:
+                                rel_idx = int(str(k).strip()) - 1
+                            except ValueError:
+                                continue
+                            if not (0 <= rel_idx < (end - start)):
+                                continue
+                            abs_idx = start + rel_idx
+                            candidate = str(v.get("tr", v.get("translation", "")) if isinstance(v, dict) else v).strip()
+                            if not candidate:
+                                continue
+                            orig = originals[abs_idx]
+                            if len(orig) > 5 and len(candidate) > max(60, len(orig) * 4):
+                                continue
+                            if not validate_translation(orig, candidate, self.target_lang):
+                                continue
+                            clean_orig, ass_tag = strip_ass_pos(orig)
+                            _, tags = protect_tags(clean_orig)
+                            cand_no_tags = TAG_RE.sub("", candidate).strip()
+                            # Re-apply simple outer italic/bold wrapper if source had it and editor dropped it
+                            tag_vals = list(tags.values()) if isinstance(tags, dict) else list(tags)
+                            if tag_vals and not TAG_RE.search(candidate):
+                                first_t = tag_vals[0]
+                                last_t = tag_vals[-1]
+                                if first_t.lower().startswith("<i") and last_t.lower() == "</i>":
+                                    candidate = f"<i>{cand_no_tags}</i>"
+                                elif first_t.lower().startswith("<b") and last_t.lower() == "</b>":
+                                    candidate = f"<b>{cand_no_tags}</b>"
+                            candidate = restore_ass_pos(candidate, ass_tag)
+                            candidate = self._enforce_glossary(candidate, original=orig)
+                            candidate = normalize_subtitle_text(candidate, self.target_lang)
+                            if candidate != result[abs_idx]:
+                                result[abs_idx] = candidate
+                                edited_count += 1
+                except (ValueError, TypeError, AttributeError):
+                    logger.warning("polish_batch: chunk %d-%d JSON parse failed, keeping originals", start + 1, end)
+            if on_progress:
+                on_progress(end, total)
+
+        logger.info("polish_batch: edited %d/%d segments (model=%s)", edited_count, total, self.aux_model)
+        return result
+
     def retranslate_weak(self, originals: List[str], translations: List[str],
                          scores: List[int], threshold: int = 3,
-                         use_back_translation: bool = False) -> List[str]:
+                         use_back_translation: bool = False,
+                         use_aux_for_small: bool = False) -> List[str]:
         """Re-translate segments with quality score below threshold.
 
-        Returns updated translations list with weak segments re-translated.
-
-        If ``use_back_translation`` is True, each re-translated segment is
-        back-translated to the source language and low-similarity hits are
-        logged as warnings (informational signal, no second re-translate).
-
-        For >10 weak segments, uses batch mode to avoid per-segment latency.
+        If ``use_back_translation`` is True and back-translation similarity is
+        below 0.25, performs one stricter retry demanding exact subject/meaning
+        preservation and keeps whichever translation scores higher.
+        When ``use_aux_for_small`` is True and <=10 segments are weak, uses
+        ``self.aux_model`` to avoid reloading ``self.model`` during Phase B.
         """
         result = list(translations)
         weak_indices = [i for i, s in enumerate(scores) if s < threshold]
@@ -1245,47 +1414,79 @@ class Translator:
         logger.info("retranslate_weak: %d/%d segments below threshold %d",
                      len(weak_indices), len(translations), threshold)
 
-        # Batch-mode optimization for large weak sets — amortizes model overhead
         if len(weak_indices) > 10:
             logger.info("retranslate_weak: using batch mode for %d segments", len(weak_indices))
             weak_origs = [originals[i] for i in weak_indices]
-            # Clear cache so batch path doesn't return the same bad translation
             for i in weak_indices:
                 self._cache.pop(originals[i].strip(), None)
-            # No progress_file (we're mid-pipeline) and parallel_chunks=1 (keep it simple)
             weak_new = self.translate_batch(weak_origs, max_chars=1000, parallel_chunks=1)
             for idx, new_tr in zip(weak_indices, weak_new):
                 if new_tr and new_tr.strip() != originals[idx].strip():
                     result[idx] = new_tr
             return result
 
+        route_to_aux = bool(use_aux_for_small and self.aux_model and self.aux_model != self.model)
         for idx in weak_indices:
             orig = originals[idx]
             old_trans = translations[idx]
-            # Build context from neighbors
             w = self.context_window
             prev_txts = [originals[j] for j in range(max(0, idx - w), idx)]
             next_txts = [originals[j] for j in range(idx + 1, min(len(originals), idx + 1 + w))]
 
-            # Clear cache for this segment to force fresh translation
-            cache_key = orig.strip()
-            self._cache.pop(cache_key, None)
+            self._cache.pop(orig.strip(), None)
+            if route_to_aux:
+                clean_orig, ass_tag = strip_ass_pos(orig)
+                protected, tags = protect_tags(clean_orig)
+                ctx_lines = [f"[BEFORE]: {p}" for p in prev_txts] + [f"[AFTER]: {n}" for n in next_txts]
+                user_msg = ("\n".join(ctx_lines) + "\n\n" if ctx_lines else "") + (
+                    f"Translate accurately into {self.target_lang}, preserving exact meaning and subject:\n\n{protected}"
+                )
+                raw = self._call_llm(self._build_system_prompt(), user_msg, model=self.aux_model, attempts=1, use_aux=True)
+                new_trans = orig
+                if raw and validate_translation(orig, raw, self.target_lang):
+                    new_trans = self._enforce_glossary(restore_ass_pos(restore_tags(raw, tags), ass_tag), original=orig)
+            else:
+                new_trans = self.translate(orig, prev_texts=prev_txts, next_texts=next_txts)
 
-            new_trans = self.translate(orig, prev_texts=prev_txts, next_texts=next_txts)
-            if new_trans != orig:  # only update if we got a real translation
-                result[idx] = new_trans
-                logger.info("retranslate_weak: segment %d re-translated: '%s' -> '%s'",
-                            idx, old_trans[:40], new_trans[:40])
-                # Optional quality signal: back-translate and measure similarity
+            if new_trans != orig:
+                best_trans = new_trans
                 if use_back_translation:
                     try:
                         bt = self.back_translate(new_trans)
-                        similarity = difflib.SequenceMatcher(None, orig.lower(), bt.lower()).ratio()
-                        if similarity < 0.3:
-                            logger.warning("retranslate_weak: back-translation similarity low (%.2f) for seg %d",
-                                            similarity, idx)
+                        sim = difflib.SequenceMatcher(None, orig.lower(), bt.lower()).ratio()
+                        if sim < 0.25:
+                            logger.warning(
+                                "retranslate_weak: low BT similarity (%.2f) for seg %d — retrying stricter",
+                                sim, idx,
+                            )
+                            clean_orig, ass_tag = strip_ass_pos(orig)
+                            protected, tags = protect_tags(clean_orig)
+                            strict_user = (
+                                f"Translate into {self.target_lang} keeping the EXACT meaning, subject, pronouns, and verb "
+                                f"(do NOT invent or swap who does what). Previous attempt was inaccurate.\n\n{protected}"
+                            )
+                            strict_raw = self._call_llm(
+                                self._build_system_prompt(),
+                                strict_user,
+                                model=(self.aux_model if route_to_aux else self.model),
+                                attempts=1,
+                                use_aux=route_to_aux,
+                            )
+                            if strict_raw and validate_translation(orig, strict_raw, self.target_lang):
+                                strict_tr = self._enforce_glossary(
+                                    restore_ass_pos(restore_tags(strict_raw, tags), ass_tag),
+                                    original=orig,
+                                )
+                                bt2 = self.back_translate(strict_tr)
+                                sim2 = difflib.SequenceMatcher(None, orig.lower(), bt2.lower()).ratio()
+                                if sim2 >= sim:
+                                    best_trans = strict_tr
+                                    logger.info("retranslate_weak: seg %d strict retry improved BT %.2f -> %.2f", idx, sim, sim2)
                     except Exception as e:
                         logger.debug("back-translation check failed for seg %d: %s", idx, e)
+                result[idx] = best_trans
+                logger.info("retranslate_weak: segment %d re-translated: '%s' -> '%s'",
+                            idx, old_trans[:40], best_trans[:40])
 
         return result
 

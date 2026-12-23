@@ -171,7 +171,7 @@ class OllamaProvider(LLMProvider):
             },
         }
         resp = self._session.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout, allow_redirects=False)
-        if resp.status_code == 400 and "think" in getattr(resp, "text", "").lower():
+        if resp.status_code == 400 and "think" in (getattr(resp, "text", "") or "").lower():
             retry_payload = {k: v for k, v in payload.items() if k != "think"}
             resp = self._session.post(
                 f"{self.base_url}/api/chat", json=retry_payload, timeout=timeout, allow_redirects=False

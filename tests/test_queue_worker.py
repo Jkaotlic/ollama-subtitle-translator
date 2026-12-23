@@ -282,3 +282,117 @@ class TestQueueWorker:
             emby.notify_media_updated.assert_not_called()
         finally:
             store.close()
+
+    def test_phase_a_b_metadata_polish_normalize_and_real_qe_score(self, tmp_path):
+        movies = tmp_path / "Serials" / "MobLand"
+        movies.mkdir(parents=True)
+        video = movies / "MobLand.S02E04.mkv"
+        video.write_bytes(b"vid")
+        en_srt = movies / "MobLand.S02E04.en.srt"
+        _make_srt(en_srt, ["He wants a sit.", "Nothing-- if you wait."])
+
+        cfg = AppConfig(
+            data_dir=str(tmp_path / "data"),
+            media_roots=[MediaRoot(path=str(tmp_path / "Serials"), kind="series")],
+            use_context_analysis=True,
+            use_polish_pass=True,
+            use_llm_judge=True,
+            use_back_translation=True,
+            translation_style="uncensored",
+        )
+        cfg.main_llm.model = "gemma4:12b"
+        cfg.aux_llm.model = "qwen3.5:9b"
+
+        store = StateStore(tmp_path / "data" / "subforge.db")
+        bus = EventBus()
+        sonarr = MagicMock()
+        sonarr.get_series_metadata.return_value = {
+            "title": "MobLand",
+            "year": 2025,
+            "genres": ["Crime", "Drama"],
+            "overview": "London crime families.",
+            "episode_title": "Blank Curtain",
+            "episode_overview": "A tense sit-down.",
+        }
+        order = []
+        created = []
+
+        class PhaseTranslator:
+            def __init__(self, **kwargs):
+                self.init_kwargs = kwargs
+                self.glossary = {}
+                self._cache_hits = 0
+
+            def analyze_context(self, texts):
+                order.append("analyze_context")
+                return "crime drama"
+
+            def generate_glossary(self, texts):
+                order.append("generate_glossary")
+                return {}
+
+            def translate_batch(self, texts, max_chars=2000, on_progress=None, parallel_chunks=1):
+                order.append("translate_batch")
+                return ['<i class="subtitle">Он хочет сесть.</i>', "Ничего-- если ждать."]
+
+            def _unload_model(self, model_name, provider=None):
+                order.append(f"unload:{model_name}")
+
+            def polish_batch(self, originals, translations):
+                order.append("polish_batch")
+                return ['<i class="subtitle">Он хочет сходку.</i>', "Ничего-- если ждать."]
+
+            def estimate_quality(self, originals, translations, use_llm_judge=True):
+                order.append(("estimate_quality", len(originals), use_llm_judge))
+                # First pass scores 2 and 4; re-score of single weak seg returns 3 (avg must be 3.5, NOT 5.0!)
+                if len(originals) == 2:
+                    return [2, 4]
+                return [3]
+
+            def retranslate_weak(self, originals, translations, scores, threshold=3, use_back_translation=False, use_aux_for_small=False):
+                order.append(("retranslate_weak", use_back_translation, use_aux_for_small))
+                return ['<i class="subtitle">Он хочет встречу.</i>', translations[1]]
+
+            def unload_own_models(self):
+                order.append("unload_own_models")
+
+            def close(self):
+                order.append("close")
+
+        def factory(**kwargs):
+            t = PhaseTranslator(**kwargs)
+            created.append(t)
+            return t
+
+        try:
+            item_id = store.upsert_library_item(
+                {
+                    "resolved_path": str(video.resolve()),
+                    "title": "MobLand · S02E04",
+                    "kind": "series",
+                    "source_app": "sonarr",
+                    "media_id": 35,
+                    "season": 2,
+                    "episode": 4,
+                    "status": "needs_target",
+                    "selected_source_kind": "sidecar",
+                    "selected_source_path": str(en_srt.resolve()),
+                }
+            )
+            store.enqueue_job(item_id, str(video.resolve()), "manual")
+            worker = QueueWorker(cfg, store, bus, sonarr=sonarr, translator_factory=factory)
+            job = store.claim_next_job()
+            res = worker.run_one_job(job)
+
+            assert res["status"] == "done"
+            assert created[0].init_kwargs["genre"] == "crime"
+            assert created[0].init_kwargs["translation_style"] == "uncensored"
+            assert "MobLand (2025)" in created[0].init_kwargs["context"]
+            assert order.index("analyze_context") < order.index("translate_batch") < order.index("unload:gemma4:12b") < order.index("polish_batch")
+            assert ("retranslate_weak", True, True) in order
+            assert res["qe_score"] == 3.5  # NOT overwritten to 5.0!
+            written = (movies / "MobLand.S02E04.ru.srt").read_text(encoding="utf-8")
+            assert "<i>Он хочет встречу.</i>" in written
+            assert "Ничего — если ждать." in written
+        finally:
+            store.close()

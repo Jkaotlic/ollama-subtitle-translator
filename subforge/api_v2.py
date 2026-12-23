@@ -66,6 +66,8 @@ class AppContext:
         self.worker.cfg = self.cfg
         self.worker.emby = self.emby
         self.worker.telegram = self.telegram
+        self.worker.radarr = self.radarr
+        self.worker.sonarr = self.sonarr
 
 
 def _check_webhook_token(ctx: AppContext) -> bool:
@@ -417,10 +419,16 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
                     setattr(new_cfg, field_name, str(body[field_name]).strip().lower())
             for field_name in (
                 "auto_translate_new_only", "skip_if_target_audio", "unload_between_stages",
-                "use_tm", "use_auto_glossary", "use_llm_judge", "use_back_translation",
+                "use_tm", "use_auto_glossary", "use_context_analysis", "use_polish_pass",
+                "use_llm_judge", "use_back_translation",
             ):
                 if field_name in body:
                     setattr(new_cfg, field_name, bool(body[field_name]))
+            if "translation_style" in body:
+                style = str(body["translation_style"]).strip().lower()
+                if style not in ("natural", "uncensored", "neutral"):
+                    raise ValueError(f"Unsupported translation_style: {style!r}")
+                new_cfg.translation_style = style
             if "scan_interval_minutes" in body:
                 new_cfg.scan_interval_minutes = max(1, int(body["scan_interval_minutes"]))
             if "max_cps" in body:

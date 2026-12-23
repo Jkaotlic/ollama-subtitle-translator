@@ -150,6 +150,27 @@ class TestConfigPersistenceAndMasking:
         loaded = load_config(custom_dir / "missing_config.json")
         assert loaded.data_dir == str(custom_dir)
 
+    def test_quality_settings_round_trip_and_invalid_style_defaults(self, tmp_path):
+        import json
+
+        cfg_path = tmp_path / "config.json"
+        cfg = AppConfig(
+            data_dir=str(tmp_path / "data"),
+            use_context_analysis=False,
+            use_polish_pass=False,
+            translation_style="uncensored",
+        )
+        save_config(cfg, cfg_path)
+        loaded = load_config(cfg_path)
+        assert loaded.use_context_analysis is False
+        assert loaded.use_polish_pass is False
+        assert loaded.translation_style == "uncensored"
+
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw["translation_style"] = "invalid-style"
+        cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+        assert load_config(cfg_path).translation_style == "natural"
+
 
 class TestStateStore:
     def test_glossary_merge_preserves_user_terms(self, tmp_path):

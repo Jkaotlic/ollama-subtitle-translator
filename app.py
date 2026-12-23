@@ -967,7 +967,11 @@ _v2_sonarr = SonarrClient(_v2_cfg.sonarr)
 _v2_emby = EmbyClient(_v2_cfg.emby)
 _v2_telegram = TelegramNotifier(_v2_cfg.telegram)
 _v2_scanner = LibraryScanner(_v2_cfg, _v2_store, radarr=_v2_radarr, sonarr=_v2_sonarr)
-_v2_worker = QueueWorker(_v2_cfg, _v2_store, _v2_bus, emby=_v2_emby, telegram=_v2_telegram)
+_v2_worker = QueueWorker(
+    _v2_cfg, _v2_store, _v2_bus,
+    emby=_v2_emby, telegram=_v2_telegram,
+    radarr=_v2_radarr, sonarr=_v2_sonarr,
+)
 subforge_ctx = AppContext(
     cfg=_v2_cfg,
     config_path=_CONFIG_PATH,

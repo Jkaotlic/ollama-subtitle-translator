@@ -184,3 +184,26 @@ class TestSettingsPosterAndSSE:
         ctx.radarr.fetch_poster_bytes.return_value = (b"<html>oops</html>", "text/html")
         assert client.get("/api/v2/poster/radarr/99").status_code == 502
         ctx.store.close()
+
+    def test_settings_updates_quality_options_and_rejects_invalid_style(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        client = app.test_client()
+
+        r_ok = client.put(
+            "/api/v2/settings",
+            json={
+                "use_context_analysis": False,
+                "use_polish_pass": True,
+                "translation_style": "uncensored",
+            },
+        )
+        assert r_ok.status_code == 200
+        s = r_ok.get_json()["settings"]
+        assert s["use_context_analysis"] is False
+        assert s["use_polish_pass"] is True
+        assert s["translation_style"] == "uncensored"
+
+        r_bad = client.put("/api/v2/settings", json={"translation_style": "pirate"})
+        assert r_bad.status_code == 400
+        assert ctx.cfg.translation_style == "uncensored"
+        ctx.store.close()

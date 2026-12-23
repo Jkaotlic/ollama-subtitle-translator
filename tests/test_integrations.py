@@ -80,6 +80,59 @@ class TestArrClients:
         assert len(series) == 1 and series[0]["id"] == 42
         assert client.fetch_poster_bytes(42) == (b"PNG", "image/png")
 
+    def test_movie_and_series_metadata_and_context_builder(self):
+        from subforge.integrations import build_media_context
+
+        def radarr_handler(method, url, body, headers, params):
+            if url.endswith("/api/v3/movie/7"):
+                return _Resp({
+                    "id": 7,
+                    "title": "Heat",
+                    "year": 1995,
+                    "genres": ["Crime", "Drama", "Thriller"],
+                    "overview": "A master thief and a detective face off in Los Angeles. " * 20,
+                })
+            return _Resp({}, status_code=500)
+
+        rc = RadarrClient(IntegrationConfig(enabled=True, url="http://127.0.0.1:7878", api_key="k"), session=_Sess(radarr_handler))
+        rm = rc.get_movie_metadata(7)
+        assert rm["title"] == "Heat"
+        assert rm["year"] == 1995
+        assert rm["genres"] == ["Crime", "Drama", "Thriller"]
+        assert len(rm["overview"]) <= 600
+        assert rc.get_movie_metadata(999) == {}
+
+        def sonarr_handler(method, url, body, headers, params):
+            if url.endswith("/api/v3/series/35"):
+                return _Resp({
+                    "id": 35,
+                    "title": "MobLand",
+                    "year": 2025,
+                    "genres": ["Crime", "Drama"],
+                    "overview": "Two warring London crime families.",
+                })
+            if url.endswith("/api/v3/episode"):
+                assert params == {"seriesId": 35}
+                return _Resp([
+                    {"seasonNumber": 2, "episodeNumber": 4, "title": "Blank Curtain", "overview": "A tense sit-down turns violent."}
+                ])
+            return _Resp({}, status_code=404)
+
+        sc = SonarrClient(IntegrationConfig(enabled=True, url="http://127.0.0.1:8989", api_key="k"), session=_Sess(sonarr_handler))
+        sm = sc.get_series_metadata(35, season=2, episode=4)
+        assert sm["episode_title"] == "Blank Curtain"
+        assert "sit-down" in sm["episode_overview"]
+
+        ctx_text, genre = build_media_context(sm)
+        assert genre == "crime"
+        assert "MobLand (2025)" in ctx_text
+        assert "Blank Curtain" in ctx_text
+        assert "sit-down" in ctx_text
+
+        disabled = RadarrClient(IntegrationConfig(enabled=False, url="http://127.0.0.1:7878"))
+        assert disabled.get_movie_metadata(7) == {}
+        assert build_media_context({}) == ("", "")
+
 
 class TestEmbyClient:
     def test_notify_media_updated_payload_and_non_fatal_error(self):
