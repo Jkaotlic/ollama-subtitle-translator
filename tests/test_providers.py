@@ -93,6 +93,34 @@ class TestOllamaProvider:
         with pytest.raises(ValueError):
             OllamaProvider("http://169.254.169.254")
 
+    def test_chat_disables_thinking_without_prompt_suffix(self):
+        seen = {}
+
+        def handler(method, url, body, headers):
+            seen["body"] = body
+            return _FakeResp({"message": {"content": "Привет!"}})
+
+        sess = _FakeSession(handler)
+        p = OllamaProvider("http://127.0.0.1:11434", session=sess)
+        out = p.chat("sys", "Hello", model="qwen3.5:9b", temperature=0.0, num_ctx=8192)
+        assert out == "Привет!"
+        assert seen["body"]["think"] is False
+        assert "/no_think" not in seen["body"]["messages"][1]["content"]
+
+    def test_chat_retries_without_think_on_http_400(self):
+        def handler(method, url, body, headers):
+            if "think" in body:
+                return _FakeResp({"error": "model does not support thinking"}, status_code=400)
+            return _FakeResp({"message": {"content": "Готово"}})
+
+        sess = _FakeSession(handler)
+        p = OllamaProvider("http://127.0.0.1:11434", session=sess)
+        out = p.chat("sys", "Done", model="llama3.1:8b", temperature=0.0, num_ctx=8192)
+        assert out == "Готово"
+        assert len(sess.calls) == 2
+        assert sess.calls[0][2]["think"] is False
+        assert "think" not in sess.calls[1][2]
+
 
 class TestOpenAICompatProvider:
     def test_chat_with_bearer_and_list_models(self):

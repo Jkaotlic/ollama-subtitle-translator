@@ -1034,17 +1034,15 @@ class Translator:
             logger.error("Provider request failed after retries: model=%s err=%s", use_model, last_err)
             return None
 
-        # Disable thinking mode for Qwen3+ models (saves time and tokens)
-        actual_user = user
-        if "qwen3" in use_model.lower():
-            actual_user = user + " /no_think"
+        # Disable thinking mode via native API flag (Ollama 0.9+ ignores /no_think on newer renderers)
         payload: dict = {
             "model": use_model,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": actual_user},
+                {"role": "user", "content": user},
             ],
             "stream": False,
+            "think": False,
         }
         options: dict = {"num_ctx": int(num_ctx) if num_ctx else self._default_num_ctx()}
         if self.temperature is not None:
@@ -1059,6 +1057,17 @@ class Translator:
             backoff=1.0,
             session=self._session,
         )
+
+        if resp is not None and resp.status_code == 400 and "think" in (getattr(resp, "text", "") or "").lower():
+            retry_payload = {k: v for k, v in payload.items() if k != "think"}
+            resp = post_with_retry(
+                f"{self.base_url}/api/chat",
+                json=retry_payload,
+                timeout=timeout,
+                attempts=attempts,
+                backoff=1.0,
+                session=self._session,
+            )
 
         if resp is None:
             logger.error("Ollama request failed after retries: model=%s", use_model)

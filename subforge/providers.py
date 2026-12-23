@@ -157,20 +157,25 @@ class OllamaProvider(LLMProvider):
         num_ctx: int = 8192,
         timeout: int = 120,
     ) -> str:
-        actual_user = f"{user} /no_think" if "qwen3" in model.lower() else user
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": actual_user},
+                {"role": "user", "content": user},
             ],
             "stream": False,
+            "think": False,
             "options": {
                 "num_ctx": int(num_ctx),
                 "temperature": float(temperature),
             },
         }
         resp = self._session.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout, allow_redirects=False)
+        if resp.status_code == 400 and "think" in getattr(resp, "text", "").lower():
+            retry_payload = {k: v for k, v in payload.items() if k != "think"}
+            resp = self._session.post(
+                f"{self.base_url}/api/chat", json=retry_payload, timeout=timeout, allow_redirects=False
+            )
         if resp.status_code != 200:
             raise RuntimeError(f"Ollama HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}")
         data = resp.json()
