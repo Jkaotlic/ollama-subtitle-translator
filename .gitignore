@@ -52,4 +52,16 @@ docs/history/
 
 # Translation memory SQLite + session progress
 *.db
+*.db-wal
+*.db-shm
 *.progress.json
+
+# Local runtime config, data, logs, and agent dirs
+data/
+config.json
+.env
+*.draft
+*.bak
+logs/
+.superpowers/
+.worktrees/
