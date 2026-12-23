@@ -44,6 +44,19 @@ class SubtitleTrack:
     title: str           # stream title metadata, or ""
     is_text: bool        # True if codec is text-extractable
     is_image: bool       # True if codec is image-based
+    is_forced: bool = False
+    is_default: bool = False
+    is_hearing_impaired: bool = False
+    is_commentary: bool = False
+
+
+@dataclass
+class MediaProbeResult:
+    """Full media stream probe summary for automated subtitle decisions."""
+    video_path: str
+    audio_languages: List[str]
+    subtitle_tracks: List[SubtitleTrack]
+    duration_seconds: float = 0.0
 
 
 def _download_ffmpeg() -> bool:
@@ -155,14 +168,16 @@ def resolve_video_path(user_path: str) -> str:
     return str(resolved)
 
 
-def probe_subtitle_tracks(video_path: str) -> List[SubtitleTrack]:
-    """Run ffprobe on video_path, return list of SubtitleTrack.
+def _title_has_marker(title: str, markers: tuple) -> bool:
+    low = f" {title.lower()} "
+    for m in markers:
+        if m in low:
+            return True
+    return False
 
-    Raises:
-        FileNotFoundError: if video_path does not exist
-        RuntimeError: if ffprobe is not installed or fails
-        ValueError: if the file has unsupported extension
-    """
+
+def probe_media(video_path: str) -> MediaProbeResult:
+    """Run ffprobe on video_path, returning audio languages, duration, and subtitle dispositions."""
     path = Path(video_path)
     if not path.exists():
         raise FileNotFoundError(f"File not found: {video_path}")
@@ -180,30 +195,48 @@ def probe_subtitle_tracks(video_path: str) -> List[SubtitleTrack]:
     cmd = [
         "ffprobe", "-v", "error",
         "-of", "json",
-        "-show_entries", "stream=index,codec_name,codec_type:stream_tags=language,title",
+        "-show_entries",
+        "format=duration:stream=index,codec_name,codec_type:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,comment",
         str(path),
     ]
 
     logger.info("probe cmd: %s", " ".join(cmd))
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30, encoding="utf-8", errors="replace")
 
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed: {result.stderr.strip()}")
 
-    data = json.loads(result.stdout)
+    data = json.loads(result.stdout or "{}")
     streams = data.get("streams", [])
+    fmt = data.get("format") or {}
+    try:
+        duration_sec = float(fmt.get("duration") or 0.0)
+    except (ValueError, TypeError):
+        duration_sec = 0.0
 
+    audio_langs: List[str] = []
     tracks: List[SubtitleTrack] = []
     sub_counter = 0
 
     for stream in streams:
-        if stream.get("codec_type") != "subtitle":
+        codec_type = stream.get("codec_type")
+        tags = stream.get("tags") or {}
+        disp = stream.get("disposition") or {}
+        language = str(tags.get("language", "") or "")
+        title = str(tags.get("title", "") or "")
+
+        if codec_type == "audio":
+            if language:
+                audio_langs.append(language)
+            continue
+        if codec_type != "subtitle":
             continue
 
         codec = stream.get("codec_name", "unknown")
-        tags = stream.get("tags", {})
-        language = tags.get("language", "")
-        title = tags.get("title", "")
+        is_forced = bool(disp.get("forced")) or _title_has_marker(title, (" forced", "forced ", "signs", "надписи"))
+        is_default = bool(disp.get("default"))
+        is_hi = bool(disp.get("hearing_impaired")) or _title_has_marker(title, ("sdh", "hearing impaired", "(cc)", " cc "))
+        is_comment = bool(disp.get("comment")) or _title_has_marker(title, ("commentary", "комментари"))
 
         tracks.append(SubtitleTrack(
             index=stream.get("index", 0),
@@ -213,10 +246,24 @@ def probe_subtitle_tracks(video_path: str) -> List[SubtitleTrack]:
             title=title,
             is_text=codec in TEXT_CODECS,
             is_image=codec in IMAGE_CODECS,
+            is_forced=is_forced,
+            is_default=is_default,
+            is_hearing_impaired=is_hi,
+            is_commentary=is_comment,
         ))
         sub_counter += 1
 
-    return tracks
+    return MediaProbeResult(
+        video_path=str(path),
+        audio_languages=audio_langs,
+        subtitle_tracks=tracks,
+        duration_seconds=duration_sec,
+    )
+
+
+def probe_subtitle_tracks(video_path: str) -> List[SubtitleTrack]:
+    """Run ffprobe on video_path, return list of SubtitleTrack."""
+    return probe_media(video_path).subtitle_tracks
 
 
 def extract_subtitle_track(video_path: str, sub_index: int, output_path: str,
@@ -235,6 +282,9 @@ def extract_subtitle_track(video_path: str, sub_index: int, output_path: str,
     Raises:
         RuntimeError: if ffmpeg fails or is not installed
     """
+    if isinstance(sub_index, bool) or not isinstance(sub_index, int) or sub_index < 0:
+        raise ValueError(f"Invalid subtitle track index: {sub_index!r}")
+
     if not check_ffmpeg_available():
         raise RuntimeError("ffmpeg not found")
 
