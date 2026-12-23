@@ -42,9 +42,9 @@ class _Sess:
 
 class TestMapPath:
     def test_posix_to_windows_and_case_insensitive_reverse(self):
-        assert map_path("/videos/Films/Dune.mkv", "/videos", r"G:\radarr") == r"G:\radarr\Films\Dune.mkv"
-        assert map_path(r"g:\radarr\Films\Dune.mkv", r"G:\radarr", "/videos") == "/videos/Films/Dune.mkv"
-        assert map_path("/other/path.mkv", "/videos", r"G:\radarr") == "/other/path.mkv"
+        assert map_path("/videos/Films/Dune.mkv", "/videos", r"D:\Media\Movies") == r"D:\Media\Movies\Films\Dune.mkv"
+        assert map_path(r"d:\media\movies\Films\Dune.mkv", r"D:\Media\Movies", "/videos") == "/videos/Films/Dune.mkv"
+        assert map_path("/other/path.mkv", "/videos", r"D:\Media\Movies") == "/other/path.mkv"
         assert map_path("/same/path.mkv", "", "") == "/same/path.mkv"
 
 
@@ -69,7 +69,7 @@ class TestArrClients:
         def handler(method, url, body, headers, params):
             assert headers["X-Api-Key"] == "s-key"
             if url.endswith("/api/v3/series"):
-                return _Resp([{"id": 42, "title": "Severance", "path": r"G:\tv-sonarr\Serials\Severance"}])
+                return _Resp([{"id": 42, "title": "Severance", "path": r"D:\Media\Series\Severance"}])
             return _Resp(content=b"PNG", headers={"Content-Type": "image/png"})
 
         client = SonarrClient(
@@ -96,12 +96,12 @@ class TestEmbyClient:
                 enabled=True,
                 url="http://127.0.0.1:8096",
                 api_key="e-key",
-                local_root=r"G:\radarr",
+                local_root=r"D:\Media\Movies",
                 remote_root="/media",
             ),
             session=_Sess(handler),
         )
-        ok = client.notify_media_updated(r"G:\radarr\Films\Dune.mkv")
+        ok = client.notify_media_updated(r"D:\Media\Movies\Films\Dune.mkv")
         assert ok is True
         assert seen["url"] == "http://127.0.0.1:8096/Library/Media/Updated"
         assert seen["headers"]["X-Emby-Token"] == "e-key"

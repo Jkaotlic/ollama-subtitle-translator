@@ -1,281 +1,58 @@
-<div align="center">
+# SubForge (Ollama Subtitle Translator v2)
 
-# 🎬 Ollama Subtitle Translator
+Автоматизированный локальный переводчик субтитров для медиабиблиотеки (`Radarr` / `Sonarr` / `Emby`) и ручного перевода `.srt`/видео. Работает без облачных ключей: поддерживает нативный **Ollama** и любой **OpenAI-совместимый сервер** (`llama-server`, LM Studio).
 
-**Полностью офлайн-переводчик субтитров на современных LLM 2026 года через [Ollama](https://ollama.com).**
+## Что нового в v2
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9+-blue.svg)](https://www.python.org/)
-[![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg)](docker-compose.yml)
-[![Tests](https://img.shields.io/badge/тесты-126%20pass-brightgreen.svg)](tests/)
-[![Models](https://img.shields.io/badge/Gemma%204-e12b-blueviolet.svg)](https://ollama.com/library/gemma4)
+- **Автоматика `*arr`:** вебхук `POST /api/webhook/arr` (`Download`, `Upgrade`, `isUpgrade: true`, `Test`) с защитой `X-Webhook-Token` + периодическое сканирование папок `media_roots`.
+- **Умные правила дорожек (`ffprobe` + sidecar):**
+  - Игнорирует `forced`/надписи при проверке наличия целевых субтитров.
+  - Исключает `forced`/`commentary` из исходников, предпочитает обычный `subrip` → `ass`/`ssa` → `webvtt` → `mov_text` → `SDH`.
+  - Пропускает файлы без текстовых субтитров (без Whisper/ASR и OCR).
+  - При первом запуске каталог заполняется без автоперевода старого бэклога (`auto_translate_new_only: true`).
+- **Надёжная очередь и сверка качества (QE):**
+  - SQLite (`WAL`) очередь с одним воркером (`max_concurrent_jobs = 1`) и восстановлением после рестарта.
+  - Общий глоссарий на сериал (по папке сериала + алиас `sonarr:<id>`), Translation Memory (SQLite).
+  - 5 этапов: `Извлечение → Глоссарий → Перевод → Сверка (QE/CPS) → Emby`.
+  - При высоком проценте непереведённых строк (>20%) или сдвиге выравнивания сохраняет `<stem>.ru.srt.draft` со статусом `needs_review` и не отправляет брак в Emby.
+  - Принудительный переперевод и `Upgrade` делают резервную копию `.bak` и обходят чтение TM.
+- **Гибкий LLM-слой:** нативный Ollama + OpenAI-совместимые серверы (`main`/`aux` модели раздельно, выгрузка только своих моделей `keep_alive: 0`).
+- **Новый интерфейс «Кинозал»:** тёмная кино-палитра, вкладки `Библиотека` / `Очередь` / `Вручную` / `Настройки`, прокси постеров через бэкенд, плавающая полоса активного перевода с живым SSE-логом, шторка деталей с глоссарием и примерами `EN → RU`, переключатель `RU / EN`.
+- **Уведомления:** Emby (`/Library/Media/Updated`) и опциональный Telegram Bot API.
 
-**🌍 [Русский](README.md) · [English](README.en.md)**
-
-</div>
-
----
-
-> Без API-ключей. Без облака. Без утечек. Всё работает локально — субтитры никогда не покидают твой компьютер.
->
-> Перевод `.srt` файлов и извлечение субтитров из видео (MKV / MP4 / AVI / MOV / WebM) между **17 языками** через топовые открытые модели 2026: **Gemma 4**, **Qwen 3.5**, **Hunyuan-MT**, **Llama 4 Scout**.
-
-## ✨ Что отличает этот проект
-
-- **🧠 Умная оценка качества** — LLM-as-judge оценивает каждый неоднозначный сегмент по шкале 1-5, автоматически переводит слабые заново
-- **💾 Персистентная Translation Memory** — SQLite-кэш живёт между сеансами. Для сериалов серии 2+ переводятся **на 30-50% быстрее**
-- **📚 Контроль глоссария** — Unicode-aware механическая замена ловит случаи, когда модель проигнорировала словарь (работает для кириллицы, CJK, арабского)
-- **🎯 Анализ контента** — анализирует весь файл до перевода, чтобы понять персонажей, темы, тон
-- **🎭 Пресеты жанров** — comedy, drama, anime, documentary, action, horror — каждый со своими инструкциями
-- **⚡ Параллельные чанки** — одновременная обработка с сохранением связности между чанками
-- **🔄 Восстановление после сбоев** — прогресс сохраняется, при падении Ollama продолжишь с того же места
-- **🎬 Поддержка видео** — probe + извлечение встроенных дорожек через FFmpeg, авто-скачивание на Windows
-- **🌐 Современный веб-UI** — тёмная тема, drag-and-drop, SSE-прогресс, управление моделями в один клик
-
----
-
-## 🚀 Быстрый старт
-
-### 1. Установи Ollama
-
-[Скачай с ollama.com/download](https://ollama.com/download), затем:
+## Быстрый старт
 
 ```bash
-ollama serve
-ollama pull gemma4:e4b       # Основная модель перевода
-ollama pull qwen3.5:9b       # Вспомогательная (глоссарий, QE, анализ)
-```
-
-### 2. Установи зависимости и запусти
-
-```bash
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-python app.py
-# → http://localhost:8847
+cp config.example.json data/config.json
+python app.py --serve
 ```
 
-**Или через CLI:**
+Открой `http://localhost:5055`.
+
+### Docker
 
 ```bash
-python translate_srt.py movie.srt                   # EN → RU
-python translate_srt.py movie.srt -l Japanese       # EN → JP
-python translate_srt.py series.srt --genre drama    # С пресетом жанра
+docker compose up -d --build
 ```
 
----
+### Windows-служба (NSSM)
 
-## 🤖 Рекомендуемые модели (2026)
+```powershell
+.\scripts\deploy_windows_nssm.ps1 -InstallDir "C:\Tools\ollama-subtitle-translator" -Port 5055
+```
 
-| Модель | Размер | VRAM | Для чего | Ollama тег |
-|---|---|---|---|---|
-| **Gemma 4 4B** ⭐ | 3 GB | ~8 GB | Рекомендуется: 140 языков, efficient, слабое железо | `gemma4:e4b` |
-| **Gemma 4 26B** | 17 GB | ~24 GB | Мощная: максимум качества Gemma | `gemma4:26b` |
-| **Gemma 4 31B** | 20 GB | ~32 GB | Топовая Gemma, серверное железо | `gemma4:31b` |
-| **Qwen 3.5 9B** | 5 GB | ~12 GB | Отлично для CJK, 201 язык | `qwen3.5:9b` |
-| **Qwen 3.5 27B** | 17 GB | ~24 GB | Топ-качество для сложного контента, сарказма, идиом | `qwen3.5:27b` |
-| **Hunyuan-MT 7B** | 4 GB | ~10 GB | Специализация под перевод (Tencent) | `hunyuan-mt:7b` |
-| **Llama 4 Scout** | большой | серверное | **10M контекст** — весь фильм одним запросом | `llama4:scout` |
-
-Старые узкоспециализированные модели (`translategemma`, `nllb`, `alma`, `tower-*`) автоматически определяются как translation-only — для глоссария и QE подключается aux-модель.
-
----
-
-## ⚡ Скорость перевода
-
-Примерное время на фильм ~90 мин (~1500 субтитров) на **Gemma 4 12B**:
-
-| Железо | Полный pipeline | Только перевод (`--no-qe`) |
-|---|---|---|
-| RTX 4090 / M2 Max+ | **5-8 мин** | 3-5 мин |
-| RTX 4070 / 3080 / M2 Pro | **8-15 мин** | 5-10 мин |
-| RTX 3060 12GB / M1 Pro | **15-25 мин** | 10-15 мин |
-| Только CPU | **30-60 мин** | 20-40 мин |
-
-**Бонус Translation Memory**: для сериалов первая серия идёт по полному времени, серии 2+ попадают в кэш на повторяющихся фразах и именах — **+30-50% скорости**.
-
-Для короткого ролика (~400 субтитров / 24 мин серия): умножь на ~0.25-0.3.
-
----
-
-## 🌐 Поддерживаемые языки
-
-Русский · Английский · Китайский · Японский · Корейский · Немецкий · Французский · Испанский · Итальянский · Португальский · Турецкий · Арабский · Украинский · Польский · Голландский · Вьетнамский · Тайский
-
-Язык оригинала определяется автоматически, или можешь указать явно через `-s <язык>`.
-
----
-
-## 🖥️ Веб-интерфейс
-
-Открой `http://localhost:8847`. Возможности:
-
-- **Drag & drop** `.srt` файлов или извлечение из видео
-- **Селектор моделей** — карточки со статусами (готова / не установлена / скачивается), клик для установки
-- **Пресеты жанров** — comedy, drama, anime, documentary, action, horror
-- **Авто-глоссарий** — LLM находит имена персонажей, места, повторяющиеся термины
-- **Анализ контекста** — пред-перевод для согласованного тона и стиля
-- **Двухпроходный режим** — перевод + ревью для максимального качества
-- **Прогресс в реальном времени** через SSE-стриминг
-- **Автосохранение** в любую папку рядом с видео
-- **Оценка качества** с авто-переводом слабых сегментов
-
-### Извлечение субтитров из видео
-
-1. Переключись на вкладку **«Извлечь из видео»**
-2. Выбери файл (работают сетевые / NAS пути)
-3. Нажми **«Сканировать»** — покажется список встроенных дорожек
-4. Выбери дорожку, нажми **«Перевести»**
-
-> Нужен **ffmpeg**. На Windows приложение скачивает его автоматически. macOS: `brew install ffmpeg`. Linux: `apt install ffmpeg`.
-
----
-
-## 💻 CLI
+### Бенчмарк моделей под 12 ГБ VRAM
 
 ```bash
-python translate_srt.py <файл.srt> [опции]
+python scripts/benchmark_models.py --srt sample.srt --models qwen3.5:9b gemma4:12b --url http://127.0.0.1:11434
 ```
 
-| Флаг | Описание | По умолчанию |
-|---|---|---|
-| `-l`, `--lang` | Целевой язык | `Russian` |
-| `-s`, `--source-lang` | Исходный язык (автоопределение если не указан) | — |
-| `-o`, `--out` | Выходной файл | `<input>.<code>.srt` |
-| `-m`, `--model` | Модель Ollama | `gemma4:e4b` |
-| `-c`, `--context` | Свободный контекст | — |
-| `-g`, `--glossary` | Глоссарий: `"Tony=Тони, SHIELD=Щ.И.Т."` или путь к файлу | — |
-| `--genre` | `comedy` / `drama` / `anime` / `documentary` / `action` / `horror` | — |
-| `--chunk-size` | Макс. символов в одном батче | `1000` |
-| `--context-window` | Соседние субтитры для связности | `3` |
-| `--max-cps` | Макс. символов в секунду (проверка скорости чтения) | `0` (выкл) |
-| `--two-pass` | Перевод + ревью | выкл |
-| `--review-model` | Модель для ревью | та же что `--model` |
-| `--aux-model` | Вспомогательная модель для анализа / глоссария / QE | `qwen3.5:9b` |
-| `--no-context-analysis` | Пропустить пред-анализ контента | — |
-| `--no-qe` | Пропустить оценку качества + переперевод | — |
-| `--no-auto-glossary` | Пропустить авто-генерацию глоссария | — |
-| `--tm` | Путь к SQLite Translation Memory | `~/.cache/ollama-subtitle-translator/tm.db` |
-| `--no-tm` | Отключить Translation Memory | — |
-
----
-
-## 🐳 Docker
-
-```bash
-docker-compose up --build
-# → http://localhost:8847
-```
-
-Чтобы переводить субтитры из видеофайлов, примонтируй медиа-папку:
-
-```bash
-VIDEO_HOST_DIR=/path/to/media docker-compose up --build
-```
-
-Подробнее: [Docker guide](docs/README_DOCKER.md) · [Деплой через Portainer](docs/PORTAINER_DEPLOY.md)
-
----
-
-## ⚙️ Настройки (переменные окружения)
-
-| Переменная | Описание | По умолчанию |
-|---|---|---|
-| `OLLAMA_URL` | URL Ollama API | `http://127.0.0.1:11434` |
-| `PORT` | Порт веб-сервера | `8847` |
-| `MAX_WORKERS` | Параллельных задач перевода | `3` |
-| `UPLOAD_DIR` | Папка для временных файлов | Системная temp |
-| `FILE_TTL` | Время жизни файлов (сек) | `86400` (1 день) |
-| `TASK_TTL` | Время жизни задач (сек) | `86400` (1 день) |
-| `CLEANUP_INTERVAL` | Интервал cleanup (сек) | `600` (10 мин) |
-| `SHUTDOWN_TIMEOUT` | Таймаут graceful shutdown (сек) | `30` |
-| `LOG_LEVEL` | Уровень логов | `INFO` |
-| `VIDEO_DIR` | Разрешённый корень для видео (Docker, защита от path traversal) | — |
-
----
-
-## 🏗️ Архитектура
-
-```text
-app.py                 — Flask сервер, REST API, SSE-стриминг, thread-safe менеджер задач
-translate_srt.py       — Класс Translator, TranslationMemory (SQLite), batch pipeline, CLI
-video_utils.py         — Обёртка FFmpeg с безопасным резолвом путей
-templates/index.html   — Single-file SPA (тёмная тема, drag-and-drop, карточки моделей)
-analysis/              — Отчёты аудита (security, bugs, deps, dead-code, architecture)
-tests/                 — 126 юнит-тестов (pytest)
-```
-
-### Pipeline перевода
-
-```
-Парсинг SRT → авто-глоссарий → анализ контекста → batch translate (параллельные чанки)
-  ↓
-QE (heuristic + LLM-as-judge) → переперевод слабых (score < 3) → проверка CPS → сохранение
-```
-
-Трёхуровневый fallback: JSON-ответ → разделитель `|||SEP|||` → посегментный. Проверка alignment детектит смещение контента и триггерит fallback.
-
-### Безопасность
-
-После аудита 2026-04 кодовая база ужесточена:
-
-- **Защита от path traversal** на `save_dir` и `resolve_video_path` (allow-list + `relative_to()`)
-- **Per-endpoint лимиты размера** (100 MB для SRT)
-- **Security headers** (X-Content-Type-Options, X-Frame-Options, Referrer-Policy)
-- **Санитизация имён файлов** (никаких `/`, `\`, `:` в user-controlled video_stem)
-- **Docker запускается от non-root** (`appuser`, uid 1000)
-- **Thread-safe `tasks` dict** (RLock на всех мутациях, snapshot для чтений)
-
-Полный отчёт: [analysis/00-summary.md](analysis/00-summary.md).
-
----
-
-## 💾 Translation Memory
-
-SQLite-кэш по ключу `(source_text, target_lang, model)`. Автоматически дедуплицирует работу между сеансами.
-
-**Зачем это нужно:**
-- Переводишь сериал из 10 серий? Серии 2-10 переводятся на 30-50% быстрее за счёт кэшированных имён и повторяющихся фраз.
-- Перезапускаешь на том же файле после тюнинга настроек? Почти мгновенно на закэшированных сегментах.
-- Общий кэш на всю систему (`~/.cache/ollama-subtitle-translator/tm.db`).
-
-Отключить: `--no-tm`. Автоочистка до 100 тыс. записей (оставляет самые востребованные).
-
----
-
-## 🧪 Тесты
+### Тесты
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q
-# → 126 passed за ~30 сек
+python -m pytest -v
 ```
-
-Покрытие: парсинг SRT (UTF-8, BOM, CP1251, edge cases), защита тегов, retry-логика HTTP, моки Ollama, batch pipeline с чанкингом, round-trip `write_srt`, инициализация Translator, моки FFmpeg, защита от path traversal, glossary enforcement, персистенция TranslationMemory, парсинг LLM-as-judge.
-
----
-
-## 💡 Советы
-
-- **Пресет жанра** сильно влияет — `--genre anime` сохраняет хонорифики, `--genre documentary` держит формальный тон.
-- **Глоссарий** энфорсится механически после перевода — имена персонажей никогда не утекут непереведёнными.
-- **Temperature 0** — для точного / технического контента. **0.3–0.5** — для художественного / драматического.
-- **Chunk size** 800-1200 символов — оптимально. Больше = лучше связность, меньше = быстрее восстановление при плохих ответах.
-- Для **сериалов** используй один и тот же `tm_path` между сериями — максимальная выгода от кэша.
-- **Двухпроходный режим** (`--two-pass`) удваивает время, но ловит тонкие ошибки.
-- Флаг `--no-qe` пропускает LLM-as-judge и экономит ~20-30% времени на черновых переводах.
-
----
-
-## 📜 Лицензия
-
-[MIT](LICENSE) © 2026
-
----
-
-<div align="center">
-
-**Сделано с ❤️ для тех, кто смотрит сериалы на слишком многих языках**
-
-[Баг-репорт](https://github.com/Jkaotlic/ollama-subtitle-translator/issues) · [Запросить фичу](https://github.com/Jkaotlic/ollama-subtitle-translator/issues)
-
-</div>

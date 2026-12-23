@@ -21,7 +21,7 @@ from subforge.db import StateStore
 class TestValidateIntegrationUrl:
     def test_allows_loopback_and_rfc1918(self):
         assert validate_integration_url("http://127.0.0.1:11434") == "http://127.0.0.1:11434"
-        assert validate_integration_url("http://192.168.31.89:8096/") == "http://192.168.31.89:8096"
+        assert validate_integration_url("http://10.0.0.20:8096/") == "http://10.0.0.20:8096"
         assert validate_integration_url("https://localhost:8443/api") == "https://localhost:8443/api"
         assert validate_integration_url("http://10.0.0.5:7878") == "http://10.0.0.5:7878"
 
@@ -73,12 +73,12 @@ class TestValidatePathInRoots:
 
     def test_windows_drive_case_and_traversal(self):
         # Review Focus #1: Windows drive-letter/case/traversal handling even on POSIX CI
-        roots = [r"G:\radarr\Films"]
-        ok = validate_path_in_roots(r"g:\radarr\films\Dune.2024\Dune.mkv", roots)
+        roots = [r"D:\Media\Movies"]
+        ok = validate_path_in_roots(r"d:\media\movies\Dune.2024\Dune.mkv", roots)
         assert "dune.mkv" in str(ok).lower()
 
         with pytest.raises(ValueError):
-            validate_path_in_roots(r"G:\radarr\Films\..\..\Windows\win.ini", roots)
+            validate_path_in_roots(r"D:\Media\Movies\..\..\Windows\win.ini", roots)
 
         with pytest.raises(ValueError):
             validate_path_in_roots(r"C:\Windows\System32\cmd.exe", roots)

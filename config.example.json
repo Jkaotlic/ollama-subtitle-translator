@@ -1,0 +1,69 @@
+{
+  "data_dir": "data",
+  "media_roots": [
+    { "path": "/media/movies", "kind": "movies" },
+    { "path": "/media/series", "kind": "series" }
+  ],
+  "allowed_roots": [],
+  "source_lang": "en",
+  "target_lang": "ru",
+  "auto_translate_new_only": true,
+  "skip_if_target_audio": false,
+  "scan_interval_minutes": 30,
+  "unload_between_stages": true,
+  "max_concurrent_jobs": 1,
+  "webhook_token": "REPLACE_WITH_RANDOM_SECRET",
+  "admin_token": "",
+  "ui_lang": "ru",
+  "main_llm": {
+    "kind": "ollama",
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen3.5:9b",
+    "api_key": "",
+    "num_ctx": 8192
+  },
+  "aux_llm": {
+    "kind": "ollama",
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen3.5:9b",
+    "api_key": "",
+    "num_ctx": 8192
+  },
+  "radarr": {
+    "enabled": false,
+    "url": "http://127.0.0.1:7878",
+    "api_key": "",
+    "local_root": "",
+    "remote_root": ""
+  },
+  "sonarr": {
+    "enabled": false,
+    "url": "http://127.0.0.1:8989",
+    "api_key": "",
+    "local_root": "",
+    "remote_root": ""
+  },
+  "emby": {
+    "enabled": false,
+    "url": "http://127.0.0.1:8096",
+    "api_key": "",
+    "local_root": "",
+    "remote_root": ""
+  },
+  "telegram": {
+    "enabled": false,
+    "bot_token": "",
+    "chat_id": "",
+    "public_url": "",
+    "on_complete": true,
+    "on_needs_review": true,
+    "on_error": true
+  },
+  "tm_max_entries": 100000,
+  "use_tm": true,
+  "use_auto_glossary": true,
+  "use_llm_judge": true,
+  "use_back_translation": false,
+  "max_cps": 25.0,
+  "qe_max_untranslated_ratio": 0.2
+}

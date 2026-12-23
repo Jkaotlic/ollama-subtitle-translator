@@ -1,41 +1,31 @@
 services:
   ollama:
-    image: ollama/ollama:0.7.0
+    image: ollama/ollama:latest
     container_name: ollama
     ports:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     environment:
-      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_NUM_PARALLEL=1
       - OLLAMA_MAX_LOADED_MODELS=1
     restart: unless-stopped
-    # Для Windows x64 с Docker Desktop CPU-режим
-    # GPU поддержка на Windows требует WSL2 + NVIDIA Container Toolkit
-
-  model-init:
-    image: curlimages/curl:latest
-    container_name: model-init
-    depends_on:
-      - ollama
-    volumes:
-      - ./init-model.sh:/init-model.sh:ro
-    entrypoint: ["/bin/sh", "/init-model.sh"]
-    restart: "no"
 
   translator:
     build: .
-    container_name: subtitle-translator
+    container_name: subforge
     ports:
-      - "8847:8847"
+      - "5055:5055"
     environment:
       - OLLAMA_URL=http://ollama:11434
       - VIDEO_DIR=/videos
+      - SUBFORGE_DATA_DIR=/app/data
+      - USE_WAITRESS=1
     volumes:
-      - ${VIDEO_HOST_DIR:-/mnt/media}:/videos:ro
+      - ./data:/app/data
+      - ${VIDEO_HOST_DIR:-/mnt/media}:/videos
     depends_on:
       - ollama
-      - model-init
     restart: unless-stopped
 
 volumes:

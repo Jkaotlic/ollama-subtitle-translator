@@ -51,6 +51,4 @@ class TestIndexTemplate:
         assert "/api/v2/library" in js
         assert "/api/v2/poster/" in js
         assert "/translate" in js
-        assert "192.168.31." not in js
-        assert "anexaev" not in js
-        assert "crazedns" not in js
+        assert "10.0.0.20" not in js
