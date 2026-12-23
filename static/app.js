@@ -986,6 +986,10 @@
     if (panel) panel.classList.toggle("drawer-panel-wide", state.drawerMode === "series");
 
     const body = document.getElementById("drawerBody");
+    const activeInGlossary = body && body.contains(document.activeElement) && document.activeElement.closest("#glossaryForm");
+    if (preserveFocus && activeInGlossary) {
+      return;
+    }
     if (state.drawerMode === "series") {
       body.innerHTML = renderSeriesDrawerBody();
       overlay.classList.remove("hidden");
@@ -1050,6 +1054,9 @@
     if (!preserveUiState) state.lastTriggerEl = triggerEl || document.activeElement;
     try {
       const data = await apiJson(`/api/v2/series?key=${encodeURIComponent(seriesKey)}`);
+      if (preserveUiState && (!state.drawerOpen || state.drawerMode !== "series" || state.drawerSeriesKey !== seriesKey)) {
+        return;
+      }
       state.drawerMode = "series";
       state.drawerSeriesKey = seriesKey;
       state.drawerData = data;
@@ -1081,7 +1088,11 @@
   async function openDrawer(itemId, triggerEl, fromSeriesKey = null, preserveFocus = false) {
     if (!fromSeriesKey && !preserveFocus) state.lastTriggerEl = triggerEl || document.activeElement;
     try {
-      state.drawerData = await apiJson(`/api/v2/library/${itemId}`);
+      const data = await apiJson(`/api/v2/library/${itemId}`);
+      if (preserveFocus && (!state.drawerOpen || state.drawerMode === "series" || state.drawerData?.item?.id !== itemId)) {
+        return;
+      }
+      state.drawerData = data;
       state.drawerMode = fromSeriesKey ? "episode" : "movie";
       state.drawerSeriesKey = fromSeriesKey;
       state.drawerOpen = true;
@@ -1430,13 +1441,19 @@
       const src = act.dataset.src;
       const terms = { ...(state.drawerData?.glossary || {}) };
       delete terms[src];
-      await apiJson("/api/v2/glossary", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ series_key: key, terms }),
-      });
-      state.drawerData.glossary = terms;
-      renderDrawer(true);
+      try {
+        const res = await apiJson("/api/v2/glossary", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ series_key: key, terms }),
+        });
+        if (state.drawerData) {
+          state.drawerData.glossary = res.terms || terms;
+          renderDrawer(true);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
     } else if (action === "test-int") {
       try {
         const res = await apiJson(`/api/v2/settings/test/${encodeURIComponent(act.dataset.target)}`, { method: "POST" });
@@ -1544,13 +1561,19 @@
       const tgt = e.target.tgt.value.trim();
       if (!src || !tgt) return;
       const terms = { ...(state.drawerData?.glossary || {}), [src]: tgt };
-      await apiJson("/api/v2/glossary", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ series_key: key, terms }),
-      });
-      state.drawerData.glossary = terms;
-      renderDrawer(true);
+      try {
+        const res = await apiJson("/api/v2/glossary", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ series_key: key, terms }),
+        });
+        if (state.drawerData) {
+          state.drawerData.glossary = res.terms || terms;
+          renderDrawer(true);
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
     } else if (e.target.id === "settingsForm") {
       e.preventDefault();
       const f = e.target;

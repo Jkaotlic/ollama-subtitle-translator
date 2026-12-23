@@ -536,6 +536,13 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
                         )
                         if not is_need:
                             continue
+                    elif status == "done":
+                        is_done = (
+                            (e["entry_type"] == "series" and e["missing_count"] == 0 and e["done_count"] > 0)
+                            or (e["entry_type"] == "movie" and e.get("status") in _DONE_STATUSES)
+                        )
+                        if not is_done:
+                            continue
                     elif e.get("status") != status:
                         continue
                 if q_low and q_low not in e.get("_search_blob", ""):
@@ -572,7 +579,9 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
 
     @bp.route("/api/v2/series/translate-missing", methods=["POST"])
     def translate_series_missing():
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            body = {}
         series_key = str(body.get("series_key") or "").strip()
         if not series_key:
             return jsonify({"error": "missing series_key"}), 400
@@ -698,7 +707,9 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
             if not key:
                 return jsonify({"error": "missing series key"}), 400
             return jsonify({"series_key": key, "terms": ctx.store.get_glossary(key)})
-        body = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            body = {}
         key = str(body.get("series_key") or "").strip()
         terms = body.get("terms")
         if not key:

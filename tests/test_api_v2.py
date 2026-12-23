@@ -321,6 +321,11 @@ class TestSeriesGroupingAndCatalog:
         r_movies = client.get("/api/v2/library?grouped=1&kind=movie")
         assert len(r_movies.get_json()["items"]) == 2
 
+        # Done filter matches counts["done"]
+        r_done = client.get("/api/v2/library?grouped=1&status=done")
+        assert r_done.status_code == 200
+        assert len(r_done.get_json()["items"]) == data["counts"]["done"]
+
         # Search by episode code or show title
         r_q1 = client.get("/api/v2/library?grouped=1&q=S02E01")
         assert [x["title"] for x in r_q1.get_json()["items"]] == ["MobLand"]
