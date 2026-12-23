@@ -274,6 +274,9 @@ def _parse_telegram(raw: dict[str, Any] | None) -> TelegramConfig:
 def load_config(path: Path) -> AppConfig:
     """Load `AppConfig` from JSON file; returns defaults if file does not exist."""
     cfg = AppConfig()
+    env_data_dir = os.environ.get("SUBFORGE_DATA_DIR", "").strip()
+    if env_data_dir:
+        cfg.data_dir = env_data_dir
     ollama_env = os.environ.get("OLLAMA_URL", "").strip()
     if ollama_env:
         cfg.main_llm.base_url = ollama_env.rstrip("/")

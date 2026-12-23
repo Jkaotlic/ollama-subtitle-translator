@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hmac
 import json
 import logging
@@ -128,40 +129,40 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         file_path = ""
         meta: dict[str, Any] = {}
 
-        if "movieFile" in payload and isinstance(payload["movieFile"], dict):
-            movie = payload.get("movie") or {}
-            raw_path = payload["movieFile"].get("path", "")
-            file_path = map_path(raw_path, ctx.cfg.radarr.remote_root, ctx.cfg.radarr.local_root)
-            meta = {
-                "source_app": "radarr",
-                "media_id": movie.get("id"),
-                "poster_source": "radarr",
-                "poster_id": movie.get("id"),
-                "title": movie.get("title"),
-                "year": movie.get("year"),
-            }
-        elif "episodeFile" in payload and isinstance(payload["episodeFile"], dict):
-            series = payload.get("series") or {}
-            episodes = payload.get("episodes") or []
-            ep0 = episodes[0] if episodes and isinstance(episodes[0], dict) else {}
-            raw_path = payload["episodeFile"].get("path", "")
-            file_path = map_path(raw_path, ctx.cfg.sonarr.remote_root, ctx.cfg.sonarr.local_root)
-            meta = {
-                "source_app": "sonarr",
-                "series_id": series.get("id"),
-                "poster_source": "sonarr",
-                "poster_id": series.get("id"),
-                "title": series.get("title"),
-                "year": series.get("year"),
-                "season": ep0.get("seasonNumber"),
-                "episode": ep0.get("episodeNumber"),
-                "episode_title": ep0.get("title", ""),
-            }
-
-        if not file_path:
-            return jsonify({"ok": False, "error": "missing file path in webhook payload"}), 400
-
         try:
+            if "movieFile" in payload and isinstance(payload["movieFile"], dict):
+                movie = payload.get("movie") or {}
+                raw_path = payload["movieFile"].get("path", "")
+                file_path = map_path(raw_path, ctx.cfg.radarr.remote_root, ctx.cfg.radarr.local_root)
+                meta = {
+                    "source_app": "radarr",
+                    "media_id": movie.get("id"),
+                    "poster_source": "radarr",
+                    "poster_id": movie.get("id"),
+                    "title": movie.get("title"),
+                    "year": movie.get("year"),
+                }
+            elif "episodeFile" in payload and isinstance(payload["episodeFile"], dict):
+                series = payload.get("series") or {}
+                episodes = payload.get("episodes") or []
+                ep0 = episodes[0] if episodes and isinstance(episodes[0], dict) else {}
+                raw_path = payload["episodeFile"].get("path", "")
+                file_path = map_path(raw_path, ctx.cfg.sonarr.remote_root, ctx.cfg.sonarr.local_root)
+                meta = {
+                    "source_app": "sonarr",
+                    "series_id": series.get("id"),
+                    "poster_source": "sonarr",
+                    "poster_id": series.get("id"),
+                    "title": series.get("title"),
+                    "year": series.get("year"),
+                    "season": ep0.get("seasonNumber"),
+                    "episode": ep0.get("episodeNumber"),
+                    "episode_title": ep0.get("title", ""),
+                }
+
+            if not file_path:
+                return jsonify({"ok": False, "error": "missing file path in webhook payload"}), 400
+
             res = ctx.scanner.scan_single_file(
                 file_path,
                 trigger="webhook",
@@ -228,7 +229,10 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
             return jsonify({"error": "not found"}), 404
         body = request.get_json(silent=True) or {}
         force = bool(body.get("force", item["status"] in ("done", "needs_review", "failed")))
-        priority = int(body.get("priority", 10))
+        try:
+            priority = int(body.get("priority", 10))
+        except (ValueError, TypeError):
+            return jsonify({"error": "invalid priority"}), 400
         sub_index = body.get("sub_index")
         if sub_index is not None:
             if isinstance(sub_index, bool) or not isinstance(sub_index, int) or sub_index < 0:
@@ -270,7 +274,10 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
     @bp.route("/api/v2/jobs", methods=["GET"])
     def list_jobs():
         status = request.args.get("status") or None
-        limit = min(200, max(1, int(request.args.get("limit", 50))))
+        try:
+            limit = min(200, max(1, int(request.args.get("limit", 50))))
+        except (ValueError, TypeError):
+            return jsonify({"error": "invalid limit"}), 400
         return jsonify({"jobs": ctx.store.list_jobs(status=status, limit=limit)})
 
     @bp.route("/api/v2/jobs/<int:job_id>", methods=["GET"])
@@ -350,11 +357,17 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         if res is None:
             return ("", 404)
         data, ctype = res
+        if not str(ctype or "").lower().startswith("image/"):
+            return jsonify({"error": "upstream poster is not an image"}), 502
         with ctx._lock:
             if len(ctx._poster_cache) > 512:
                 ctx._poster_cache.clear()
             ctx._poster_cache[cache_key] = (data, ctype, now)
-        return Response(data, mimetype=ctype, headers={"Cache-Control": "public, max-age=3600"})
+        return Response(
+            data,
+            mimetype=ctype,
+            headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
 
     @bp.route("/api/v2/models", methods=["GET"])
     def list_models():
@@ -383,7 +396,10 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         if not isinstance(body, dict):
             return jsonify({"error": "invalid payload"}), 400
         try:
-            # Validate URLs before mutating in-memory config
+            # Mutate a deep copy so partial validation failures never corrupt live ctx.cfg
+            new_cfg = copy.deepcopy(ctx.cfg)
+
+            # Validate URLs first
             for key in ("main_llm", "aux_llm"):
                 if key in body and isinstance(body[key], dict):
                     url = body[key].get("base_url")
@@ -395,32 +411,39 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
                     if url:
                         validate_integration_url(url)
 
-            # Merge simple fields
+            # Merge & coerce simple fields
+            for field_name in ("source_lang", "target_lang"):
+                if field_name in body:
+                    setattr(new_cfg, field_name, str(body[field_name]).strip().lower())
             for field_name in (
-                "source_lang", "target_lang", "auto_translate_new_only",
-                "skip_if_target_audio", "scan_interval_minutes", "unload_between_stages",
+                "auto_translate_new_only", "skip_if_target_audio", "unload_between_stages",
                 "use_tm", "use_auto_glossary", "use_llm_judge", "use_back_translation",
-                "max_cps", "ui_lang",
             ):
                 if field_name in body:
-                    setattr(ctx.cfg, field_name, body[field_name])
+                    setattr(new_cfg, field_name, bool(body[field_name]))
+            if "scan_interval_minutes" in body:
+                new_cfg.scan_interval_minutes = max(1, int(body["scan_interval_minutes"]))
+            if "max_cps" in body:
+                new_cfg.max_cps = max(10.0, float(body["max_cps"]))
+            if "ui_lang" in body:
+                new_cfg.ui_lang = "en" if str(body["ui_lang"]).lower() == "en" else "ru"
 
             if isinstance(body.get("media_roots"), list):
-                ctx.cfg.media_roots = [
+                new_cfg.media_roots = [
                     MediaRoot(path=str(r["path"]).strip(), kind=("series" if r.get("kind") == "series" else "movies"))
                     for r in body["media_roots"]
                     if isinstance(r, dict) and r.get("path")
                 ]
 
             if body.get("webhook_token"):
-                ctx.cfg.webhook_token = str(body["webhook_token"]).strip()
+                new_cfg.webhook_token = str(body["webhook_token"]).strip()
             if body.get("admin_token"):
-                ctx.cfg.admin_token = str(body["admin_token"]).strip()
+                new_cfg.admin_token = str(body["admin_token"]).strip()
 
             for key in ("main_llm", "aux_llm"):
                 sec = body.get(key)
                 if isinstance(sec, dict):
-                    cur: ProviderConfig = getattr(ctx.cfg, key)
+                    cur: ProviderConfig = getattr(new_cfg, key)
                     if sec.get("kind") in ("ollama", "openai_compat"):
                         cur.kind = sec["kind"]
                     if sec.get("base_url"):
@@ -429,13 +452,13 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
                         cur.model = str(sec["model"]).strip()
                     if sec.get("api_key"):
                         cur.api_key = str(sec["api_key"])
-                    if sec.get("num_ctx"):
+                    if "num_ctx" in sec and sec["num_ctx"] not in (None, ""):
                         cur.num_ctx = max(512, int(sec["num_ctx"]))
 
             for key in ("radarr", "sonarr", "emby"):
                 sec = body.get(key)
                 if isinstance(sec, dict):
-                    cur_i: IntegrationConfig = getattr(ctx.cfg, key)
+                    cur_i: IntegrationConfig = getattr(new_cfg, key)
                     if "enabled" in sec:
                         cur_i.enabled = bool(sec["enabled"])
                     if "url" in sec:
@@ -449,7 +472,7 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
 
             if isinstance(body.get("telegram"), dict):
                 t = body["telegram"]
-                cur_t: TelegramConfig = ctx.cfg.telegram
+                cur_t: TelegramConfig = new_cfg.telegram
                 for f in ("enabled", "on_complete", "on_needs_review", "on_error"):
                     if f in t:
                         setattr(cur_t, f, bool(t[f]))
@@ -460,10 +483,11 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
                 if "public_url" in t:
                     cur_t.public_url = str(t["public_url"]).strip().rstrip("/")
 
-            save_config(ctx.cfg, ctx.config_path)
+            save_config(new_cfg, ctx.config_path)
+            ctx.cfg = new_cfg
             ctx.reload_clients()
             return jsonify({"ok": True, "settings": mask_secrets(ctx.cfg)})
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @bp.route("/api/v2/settings/test/<target>", methods=["POST"])

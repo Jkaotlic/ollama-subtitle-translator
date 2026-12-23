@@ -247,3 +247,32 @@ class TestTranslatorDualProviderAndSafety:
         assert pytest.approx(report.untranslated_ratio, 0.01) == 0.5
         assert report.weak_count == 2
         assert len(report.sample_pairs) >= 1
+
+    def test_translator_forwards_explicit_num_ctx(self):
+        seen_ctx = []
+
+        class CtxProvider:
+            def chat(self, system, user, model, temperature=0.0, num_ctx=8192, timeout=120):
+                seen_ctx.append(num_ctx)
+                return "Привет"
+
+            def list_models(self):
+                return ["m1"]
+
+            def unload(self, model):
+                pass
+
+            def health(self):
+                return {"ok": True}
+
+        t = ts.Translator(
+            model="m1",
+            target_lang="Russian",
+            main_provider=CtxProvider(),
+            num_ctx=16384,
+        )
+        try:
+            assert t.translate("Hello") == "Привет"
+            assert seen_ctx and seen_ctx[0] == 16384
+        finally:
+            t.close()

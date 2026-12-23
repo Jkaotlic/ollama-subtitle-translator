@@ -647,13 +647,27 @@
             j.status = ["done", "failed", "needs_review", "cancelled"].includes(msg.stage) ? msg.stage : "running";
           }
           if (["done", "failed", "needs_review", "cancelled"].includes(msg.stage)) {
-            refreshAll();
+            if (state.tab === "settings" || state.tab === "manual") {
+              Promise.all([loadLibrary().catch(() => {}), loadJobs().catch(() => {})]).then(() => {
+                updateHeader();
+                updateLiveBar();
+              });
+            } else {
+              refreshAll();
+            }
           } else {
             updateLiveBar();
             updateHeader();
           }
         } else if (msg.type === "job_error" || msg.type === "draft_accepted" || msg.type === "job_cancelled") {
-          refreshAll();
+          if (state.tab === "settings" || state.tab === "manual") {
+            Promise.all([loadLibrary().catch(() => {}), loadJobs().catch(() => {})]).then(() => {
+              updateHeader();
+              updateLiveBar();
+            });
+          } else {
+            refreshAll();
+          }
         }
       } catch (_) {}
     };
@@ -797,16 +811,21 @@
         renderMain();
         const es = new EventSource(`/stream_progress/${encodeURIComponent(res.task_id)}`);
         es.onmessage = (ev) => {
-          const d = JSON.parse(ev.data);
-          state.manualStatus = d.status === "done" ? "Done!" : `${d.status} ${d.current || 0}/${d.total || 0}`;
-          if (d.status === "done") {
-            state.manualDownloadReady = true;
-            es.close();
-          } else if (d.status === "error") {
-            state.manualStatus = d.error || "Error";
-            es.close();
-          }
-          renderMain();
+          try {
+            const d = JSON.parse(ev.data);
+            state.manualStatus = d.status === "done" ? "Done!" : `${d.status} ${d.current || 0}/${d.total || 0}`;
+            const statusEl = document.getElementById("manualStatus");
+            if (statusEl) statusEl.textContent = state.manualStatus;
+            if (d.status === "done") {
+              state.manualDownloadReady = true;
+              es.close();
+              renderMain();
+            } else if (d.status === "error") {
+              state.manualStatus = d.error || "Error";
+              if (statusEl) statusEl.textContent = state.manualStatus;
+              es.close();
+            }
+          } catch (_) {}
         };
       } catch (err) {
         showToast(err.message);

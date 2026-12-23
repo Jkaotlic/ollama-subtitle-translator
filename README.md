@@ -35,6 +35,7 @@ python app.py --serve
 ### Docker
 
 ```bash
+mkdir -p data && chown 1000:1000 data  # на Linux для non-root UID 1000
 docker compose up -d --build
 ```
 

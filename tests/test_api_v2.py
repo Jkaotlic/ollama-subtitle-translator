@@ -161,3 +161,26 @@ class TestSettingsPosterAndSSE:
         assert "no-cache" in r.headers.get("Cache-Control", "")
         assert r.headers.get("X-Accel-Buffering") == "no"
         ctx.store.close()
+
+    def test_invalid_query_and_settings_atomic_rollback(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        client = app.test_client()
+
+        assert client.get("/api/v2/jobs?limit=abc").status_code == 400
+        ctx.store.upsert_library_item(
+            {"resolved_path": str(tmp_path / "Films" / "Z.mkv"), "title": "Z", "kind": "movie", "status": "needs_target"}
+        )
+        item_id = ctx.store.list_library_items()[0]["id"]
+        assert client.post(f"/api/v2/library/{item_id}/translate", json={"priority": "high"}).status_code == 400
+
+        orig_lang = ctx.cfg.source_lang
+        r_bad = client.put(
+            "/api/v2/settings",
+            json={"source_lang": "fr", "main_llm": {"num_ctx": "not-an-int"}},
+        )
+        assert r_bad.status_code == 400
+        assert ctx.cfg.source_lang == orig_lang  # no partial mutation!
+
+        ctx.radarr.fetch_poster_bytes.return_value = (b"<html>oops</html>", "text/html")
+        assert client.get("/api/v2/poster/radarr/99").status_code == 502
+        ctx.store.close()

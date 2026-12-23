@@ -32,6 +32,13 @@ python app.py --serve
 
 Open `http://localhost:5055`.
 
+### Docker
+
+```bash
+mkdir -p data && chown 1000:1000 data  # Linux bind-mount for non-root UID 1000
+docker compose up -d --build
+```
+
 ### Model Benchmark
 
 ```bash

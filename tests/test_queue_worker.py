@@ -229,3 +229,56 @@ class TestQueueWorker:
             assert (movies / "Good.ru.srt").exists()
         finally:
             store.close()
+
+    def test_cancel_during_verify_skips_write_and_emby(self, tmp_path):
+        movies = tmp_path / "Films"
+        movies.mkdir()
+        video = movies / "CancelMe.mkv"
+        video.write_bytes(b"vid")
+        en_srt = movies / "CancelMe.en.srt"
+        _make_srt(en_srt, ["Hello."])
+
+        cfg = AppConfig(
+            data_dir=str(tmp_path / "data"),
+            media_roots=[MediaRoot(path=str(movies), kind="movies")],
+        )
+        store = StateStore(tmp_path / "data" / "subforge.db")
+        bus = EventBus()
+        emby = MagicMock()
+        holder = {}
+
+        class CancellingTranslator(_StubTranslator):
+            def estimate_quality(self, originals, translations, use_llm_judge=True):
+                holder["worker"].request_cancel(holder["job_id"])
+                return [5]
+
+        def factory(**kwargs):
+            return CancellingTranslator(
+                ["Привет."],
+                ts.QualityReport(1, 0, 0, 0.0, 5.0, False, [], []),
+                **kwargs,
+            )
+
+        try:
+            item_id = store.upsert_library_item(
+                {
+                    "resolved_path": str(video.resolve()),
+                    "title": "CancelMe",
+                    "kind": "movie",
+                    "status": "needs_target",
+                    "selected_source_kind": "sidecar",
+                    "selected_source_path": str(en_srt.resolve()),
+                }
+            )
+            jid = store.enqueue_job(item_id, str(video.resolve()), "manual")
+            worker = QueueWorker(cfg, store, bus, emby=emby, translator_factory=factory)
+            holder["worker"] = worker
+            holder["job_id"] = jid
+            job = store.claim_next_job()
+            res = worker.run_one_job(job)
+
+            assert res["status"] == "cancelled"
+            assert not (movies / "CancelMe.ru.srt").exists()
+            emby.notify_media_updated.assert_not_called()
+        finally:
+            store.close()

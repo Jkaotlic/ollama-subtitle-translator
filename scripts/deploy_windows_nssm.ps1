@@ -53,9 +53,10 @@ $EnvLines = @(
     "SUBFORGE_DATA_DIR=$DataDir"
 )
 if ($FfmpegDir -ne "") {
-    $EnvLines += "PATH=$FfmpegDir;$env:PATH"
+    $EnvLines += "FFMPEG_DIR=$FfmpegDir"
+    $EnvLines += "PATH=$FfmpegDir;C:\Windows\System32;C:\Windows"
 }
-& $NssmExe set $ServiceName AppEnvironmentExtra ($EnvLines -join "`r`n")
+& $NssmExe set $ServiceName AppEnvironmentExtra @EnvLines
 
 & $NssmExe start $ServiceName
 Write-Output "Service '$ServiceName' configured and started on ${BindHost}:${Port}"

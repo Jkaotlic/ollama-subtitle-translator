@@ -47,6 +47,7 @@ def benchmark_model(
         main_provider=provider,
         aux_provider=provider,
         unload_between_stages=False,
+        num_ctx=num_ctx,
     )
     t0 = time.perf_counter()
     try:

@@ -225,6 +225,8 @@ class QueueWorker:
             sub_index = job.get("sub_index") if job.get("sub_index") is not None else item.get("selected_sub_index")
 
             if src_kind == "sidecar" and src_path_str and Path(src_path_str).exists():
+                if roots:
+                    validate_path_in_roots(src_path_str, roots)
                 srt_path = Path(src_path_str)
                 self._emit(job_id, item_id, "extract", 15, f"Using sidecar subtitle {srt_path.name}")
             else:
@@ -250,11 +252,12 @@ class QueueWorker:
             glossary = self.store.get_glossary(series_key) if series_key else {}
 
             main_provider = create_provider(self.cfg.main_llm)
-            aux_provider = (
-                main_provider
-                if (self.cfg.aux_llm.kind == self.cfg.main_llm.kind and self.cfg.aux_llm.base_url == self.cfg.main_llm.base_url)
-                else create_provider(self.cfg.aux_llm)
+            same_provider = (
+                self.cfg.aux_llm.kind == self.cfg.main_llm.kind
+                and self.cfg.aux_llm.base_url == self.cfg.main_llm.base_url
+                and self.cfg.aux_llm.api_key == self.cfg.main_llm.api_key
             )
+            aux_provider = main_provider if same_provider else create_provider(self.cfg.aux_llm)
             tm_path = Path(self.cfg.data_dir) / "translation_memory.db" if self.cfg.use_tm else None
             if tm_path is not None:
                 tm_path.parent.mkdir(parents=True, exist_ok=True)
@@ -270,6 +273,7 @@ class QueueWorker:
                 "aux_provider": aux_provider,
                 "skip_tm_read": bool(job.get("skip_tm_read") or job.get("force")),
                 "unload_between_stages": self.cfg.unload_between_stages,
+                "num_ctx": self.cfg.main_llm.num_ctx,
             }
             translator = self._translator_factory(**t_kwargs)
 
@@ -351,6 +355,9 @@ class QueueWorker:
             )
             duration = round(time.time() - t0, 2)
             tm_hits = int(getattr(translator, "_cache_hits", 0))
+
+            if self._is_cancelled(job_id):
+                return self._finish_cancelled(job_id, item_id)
 
             if severe_qe_fail:
                 atomic_write_text(draft_path, srt_output, backup_existing=False)
@@ -483,8 +490,13 @@ class QueueWorker:
         if not item:
             raise FileNotFoundError(f"Library item {item_id} not found")
         video_path = Path(item["resolved_path"])
+        roots = self.cfg.effective_allowed_roots()
+        if roots:
+            validate_path_in_roots(str(video_path), roots)
         final_path, default_draft = self._target_paths(video_path)
         draft_path = Path(item["draft_path"]) if item.get("draft_path") else default_draft
+        if roots:
+            validate_path_in_roots(str(draft_path), roots)
         if not draft_path.exists():
             raise FileNotFoundError(f"Draft file not found: {draft_path}")
 

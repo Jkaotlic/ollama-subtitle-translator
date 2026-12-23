@@ -144,6 +144,12 @@ class TestConfigPersistenceAndMasking:
         assert masked["main_llm"]["api_key_configured"] is True
         assert masked["admin_token_configured"] is True
 
+    def test_load_config_respects_subforge_data_dir_env(self, tmp_path, monkeypatch):
+        custom_dir = tmp_path / "custom_data"
+        monkeypatch.setenv("SUBFORGE_DATA_DIR", str(custom_dir))
+        loaded = load_config(custom_dir / "missing_config.json")
+        assert loaded.data_dir == str(custom_dir)
+
 
 class TestStateStore:
     def test_glossary_merge_preserves_user_terms(self, tmp_path):

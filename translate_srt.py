@@ -627,7 +627,8 @@ class Translator:
                  main_provider=None,
                  aux_provider=None,
                  skip_tm_read: bool = False,
-                 unload_between_stages: bool = True):
+                 unload_between_stages: bool = True,
+                 num_ctx: Optional[int] = None):
         self.model = model
         self.target_lang = target_lang
         self.source_lang = source_lang  # пустая строка = автоопределение
@@ -638,6 +639,7 @@ class Translator:
         self.aux_provider = aux_provider if aux_provider is not None else main_provider
         self.skip_tm_read = bool(skip_tm_read)
         self.unload_between_stages = bool(unload_between_stages)
+        self.num_ctx = int(num_ctx) if num_ctx else None
         # Persistent HTTP session for connection pooling (reuses TCP connections)
         self._session = requests.Session()
 
@@ -820,7 +822,7 @@ class Translator:
         user = f"Subtitle text{from_part}:\n\n{sample}"
 
         use_model = self.aux_model if self._translation_only else None
-        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3)
+        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3, use_aux=True)
         # Free VRAM after aux task so translation model can reload
         if use_model and use_model != self.model and self.unload_between_stages:
             self._unload_model(use_model, provider=self.aux_provider)
@@ -1081,6 +1083,8 @@ class Translator:
 
     def _default_num_ctx(self) -> int:
         """Context window for Ollama. Overrides tiny default (2048) that truncates batch chunks."""
+        if getattr(self, "num_ctx", None):
+            return int(self.num_ctx)
         name = self.model.lower()
         # Llama 4 Scout has 10M native context — can use much more
         if "llama4" in name and "scout" in name:
