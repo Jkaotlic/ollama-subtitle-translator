@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import posixpath
 import re
 from typing import Any
 
@@ -34,7 +35,9 @@ def map_path(path: str, from_root: str, to_root: str) -> str:
     if not src_cmp.startswith(from_cmp + "/"):
         return path
 
-    rel = src_norm[len(from_norm) + 1:]
+    rel = posixpath.normpath(src_norm[len(from_norm) + 1:])
+    if rel == ".." or rel.startswith("../"):
+        raise ValueError(f"Path mapping traversal rejected: {path!r}")
     joined = f"{to_norm}/{rel}"
     return joined.replace("/", "\\") if to_is_win else joined
 
@@ -58,7 +61,7 @@ class _ArrBaseClient:
     def test_connection(self) -> dict[str, Any]:
         try:
             url = f"{self._require_url()}/api/v3/system/status"
-            resp = self._session.get(url, headers=self._headers(), timeout=10)
+            resp = self._session.get(url, headers=self._headers(), timeout=10, allow_redirects=False)
             if resp.status_code == 200:
                 data = resp.json()
                 return {"ok": True, "version": data.get("version", ""), "app": data.get("appName", "")}
@@ -71,7 +74,7 @@ class _ArrBaseClient:
             return None
         try:
             url = f"{self.base_url}/api/v3/mediacover/{int(media_id)}/poster-500.jpg"
-            resp = self._session.get(url, headers=self._headers(), timeout=10)
+            resp = self._session.get(url, headers=self._headers(), timeout=10, allow_redirects=False)
             if resp.status_code != 200 or not resp.content:
                 return None
             ctype = resp.headers.get("Content-Type", "image/jpeg")
@@ -92,6 +95,7 @@ class RadarrClient(_ArrBaseClient):
                 f"{self.base_url}/api/v3/movie",
                 headers=self._headers(),
                 timeout=15,
+                allow_redirects=False,
             )
             if resp.status_code != 200:
                 logger.warning("Radarr /movie returned HTTP %s", resp.status_code)
@@ -114,6 +118,7 @@ class SonarrClient(_ArrBaseClient):
                 f"{self.base_url}/api/v3/series",
                 headers=self._headers(),
                 timeout=15,
+                allow_redirects=False,
             )
             if resp.status_code != 200:
                 logger.warning("Sonarr /series returned HTTP %s", resp.status_code)
@@ -182,6 +187,7 @@ class EmbyClient:
                 json=payload,
                 headers=self._headers(),
                 timeout=15,
+                allow_redirects=False,
             )
             if resp.status_code in (200, 204):
                 logger.info("Notified Emby media updated: %s", mapped)

@@ -31,11 +31,11 @@ class _Sess:
         self._handler = handler
         self.calls = []
 
-    def get(self, url, headers=None, params=None, timeout=None):
+    def get(self, url, headers=None, params=None, timeout=None, allow_redirects=False):
         self.calls.append(("GET", url, None, headers, params))
         return self._handler("GET", url, None, headers, params)
 
-    def post(self, url, json=None, headers=None, params=None, timeout=None):
+    def post(self, url, json=None, headers=None, params=None, timeout=None, allow_redirects=False):
         self.calls.append(("POST", url, json, headers, params))
         return self._handler("POST", url, json, headers, params)
 

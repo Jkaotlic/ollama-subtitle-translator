@@ -106,7 +106,7 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         running = len(ctx.store.list_jobs(status="running", limit=10))
         return jsonify({
             "ok": True,
-            "worker_alive": ctx.worker.is_alive,
+            "worker_alive": bool(ctx.worker.is_alive),
             "queued_jobs": queued,
             "running_jobs": running,
             "main_model": ctx.cfg.main_llm.model,
@@ -124,7 +124,7 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
         if event_type not in ("Download", "Upgrade"):
             return jsonify({"ok": True, "ignored": event_type})
 
-        is_upgrade = (event_type == "Upgrade")
+        is_upgrade = (event_type == "Upgrade") or bool(payload.get("isUpgrade"))
         file_path = ""
         meta: dict[str, Any] = {}
 

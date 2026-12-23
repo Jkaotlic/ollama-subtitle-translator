@@ -170,14 +170,14 @@ class OllamaProvider(LLMProvider):
                 "temperature": float(temperature),
             },
         }
-        resp = self._session.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout)
+        resp = self._session.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout, allow_redirects=False)
         if resp.status_code != 200:
             raise RuntimeError(f"Ollama HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}")
         data = resp.json()
         return str(data.get("message", {}).get("content", "")).strip()
 
     def list_models(self) -> list[str]:
-        resp = self._session.get(f"{self.base_url}/api/tags", timeout=5)
+        resp = self._session.get(f"{self.base_url}/api/tags", timeout=5, allow_redirects=False)
         if resp.status_code != 200:
             raise RuntimeError(f"Ollama /api/tags HTTP {resp.status_code}")
         return [str(m["name"]) for m in resp.json().get("models", []) if "name" in m]
@@ -188,12 +188,16 @@ class OllamaProvider(LLMProvider):
         if not target:
             return
         try:
-            self._session.post(
+            resp = self._session.post(
                 f"{self.base_url}/api/generate",
                 json={"model": target, "prompt": "", "keep_alive": 0},
                 timeout=30,
+                allow_redirects=False,
             )
-            logger.info("Unloaded Ollama model %s from VRAM", target)
+            if 200 <= resp.status_code < 300:
+                logger.info("Unloaded Ollama model %s from VRAM", target)
+            else:
+                logger.warning("Unload Ollama model %s returned HTTP %s", target, resp.status_code)
         except Exception as exc:
             logger.warning("Failed to unload Ollama model %s: %s", target, exc)
 
@@ -275,6 +279,7 @@ class OpenAICompatProvider(LLMProvider):
             json=payload,
             headers=self._headers(),
             timeout=timeout,
+            allow_redirects=False,
         )
         if resp.status_code != 200:
             raise RuntimeError(
@@ -291,6 +296,7 @@ class OpenAICompatProvider(LLMProvider):
             f"{self._api_base}/models",
             headers=self._headers(),
             timeout=5,
+            allow_redirects=False,
         )
         if resp.status_code != 200:
             raise RuntimeError(f"OpenAI-compat /v1/models HTTP {resp.status_code}")

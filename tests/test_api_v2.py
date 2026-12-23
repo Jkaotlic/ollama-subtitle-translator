@@ -91,6 +91,26 @@ class TestWebhooksAndAuth:
         ctx.worker.wake.assert_called_once()
         ctx.store.close()
 
+    def test_download_event_with_is_upgrade_true_triggers_upgrade(self, tmp_path):
+        app, ctx = _build_test_app(tmp_path)
+        ctx.scanner.scan_single_file.return_value = {
+            "item_id": 8, "status": "queued", "decision": "needs_target", "enqueued": True, "job_id": 100
+        }
+        client = app.test_client()
+        r = client.post(
+            "/api/webhook/arr",
+            headers={"X-Webhook-Token": "wh-secret-token"},
+            json={
+                "eventType": "Download",
+                "isUpgrade": True,
+                "movie": {"id": 12, "title": "Dune", "year": 2024},
+                "movieFile": {"path": "/media/Films/Dune/Dune.mkv"},
+            },
+        )
+        assert r.status_code == 202
+        assert ctx.scanner.scan_single_file.call_args.kwargs["is_upgrade"] is True
+        ctx.store.close()
+
     def test_admin_token_protects_api_but_keeps_health_open(self, tmp_path):
         app, ctx = _build_test_app(tmp_path, admin_token="adm-123")
         client = app.test_client()

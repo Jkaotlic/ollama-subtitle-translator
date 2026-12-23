@@ -68,6 +68,18 @@ class TestSubtitleDecisionMatrix:
         assert decision.selected_source_kind == "embedded"
         assert decision.selected_sub_index == 2
 
+    def test_sidecar_stem_collision_ignores_extended_and_part2(self, tmp_path):
+        video = tmp_path / "Movie.2024.mkv"
+        video.write_bytes(b"")
+        (tmp_path / "Movie.2024.Extended.ru.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nExtended\n", encoding="utf-8")
+        (tmp_path / "Movie.2024.Part2.en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nPart2\n", encoding="utf-8")
+        assert scan_sidecars(video) == []
+
+    def test_bracketed_forced_and_cc_markers_and_designs_non_match(self):
+        assert vu._title_has_regex("English (Forced)", vu._FORCED_RE) is True
+        assert vu._title_has_regex("[CC]", vu._HI_RE) is True
+        assert vu._title_has_regex("Grand Designs", vu._FORCED_RE) is False
+
     def test_sidecar_ru_forced_does_not_skip_but_full_ru_skips(self, tmp_path):
         video = tmp_path / "Dune.2024.mkv"
         video.write_bytes(b"")

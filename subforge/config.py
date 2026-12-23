@@ -16,24 +16,64 @@ from urllib.parse import urlparse
 
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+_BLOCKED_EXACT_IPS = {
+    ipaddress.IPv4Address(bytes((100, 100, 100, 200))),  # cloud metadata endpoint
+    ipaddress.ip_address("fd00:ec2::254"),               # AWS IPv6 metadata
+}
 
 
 def _is_windows_style_path(value: str) -> bool:
     return bool(_WINDOWS_ABS_RE.match(value.strip()))
 
 
-def _normalize_windows_path(value: str) -> str:
-    """Normalize a Windows path into lowercase forward-slash form with `..` collapsed."""
-    raw = value.strip().replace("\\", "/")
-    drive = raw[:2].lower()
-    rest = raw[2:]
-    if not rest.startswith("/"):
-        rest = "/" + rest
-    norm_rest = posixpath.normpath(rest)
-    # posixpath.normpath preserves leading "//" only rarely; collapse cleanly
-    if norm_rest.startswith("//"):
-        norm_rest = "/" + norm_rest.lstrip("/")
-    return f"{drive}{norm_rest}".lower()
+def _canonical_path_str(value: str) -> str:
+    """Return a canonical lowercase forward-slash path string for dedup/comparison."""
+    raw = str(value).strip().replace("\\", "/")
+    if _is_windows_style_path(raw):
+        drive = raw[:2].lower()
+        rest = raw[2:]
+        if not rest.startswith("/"):
+            rest = "/" + rest
+        norm_rest = posixpath.normpath(rest)
+        if norm_rest.startswith("//"):
+            norm_rest = "/" + norm_rest.lstrip("/")
+        return f"{drive}{norm_rest}".lower().rstrip("/")
+    return os.path.normcase(posixpath.normpath(raw)).rstrip("/")
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if ip in _BLOCKED_EXACT_IPS:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None and _is_blocked_ip(ip.ipv4_mapped):
+            return True
+        if ip.sixtofour is not None and _is_blocked_ip(ip.sixtofour):
+            return True
+        # NAT64 well-known prefix 64:ff9b::/96
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if _is_blocked_ip(embedded):
+                return True
+        # Deprecated IPv4-compatible IPv6 ::a.b.c.d
+        if (int(ip) >> 32) == 0 and int(ip) > 1:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if _is_blocked_ip(embedded):
+                return True
+    return bool(ip.is_link_local or ip.is_unspecified)
+
+
+def _looks_like_nonstandard_ipv4(host: str) -> bool:
+    """Detect decimal integer, hex, or octal IPv4 literals (e.g. 2852039166, 0xA9FEA9FE, 0251.0376.0251.0376)."""
+    if re.fullmatch(r"\d+", host) or re.fullmatch(r"0x[0-9a-f]+", host):
+        return True
+    parts = host.split(".")
+    if 1 <= len(parts) <= 4 and all(re.fullmatch(r"(?:0x[0-9a-f]+|\d+)", p) for p in parts):
+        # Standard dotted decimal has 4 parts with no leading zeroes
+        if len(parts) != 4:
+            return True
+        if any(p.startswith("0x") or (len(p) > 1 and p.startswith("0")) for p in parts):
+            return True
+    return False
 
 
 def validate_integration_url(url: str) -> str:
@@ -49,52 +89,59 @@ def validate_integration_url(url: str) -> str:
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in ("http", "https"):
         raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
-    host = (parsed.hostname or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("URL must include a hostname")
     if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
         raise ValueError(f"Forbidden metadata host: {host!r}")
+    if _looks_like_nonstandard_ipv4(host):
+        raise ValueError(f"Non-standard IP literal rejected: {host!r}")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is not None:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if ip.is_link_local or ip.is_unspecified:
-            raise ValueError(f"Forbidden IP address: {host!r}")
+    if ip is not None and _is_blocked_ip(ip):
+        raise ValueError(f"Forbidden IP address: {host!r}")
     return cleaned
 
 
 def validate_path_in_roots(path_str: str, roots: list[str]) -> Path:
     """Ensure `path_str` resolves inside at least one directory in `roots`.
 
-    Handles both native OS paths and Windows drive-letter paths (case-insensitive)
-    for cross-platform safety and testability.
+    Preserves original filesystem casing in the returned `Path` while performing
+    case-insensitive comparison for Windows drive-letter paths.
     """
     if not path_str or not str(path_str).strip():
         raise ValueError("Path must be non-empty")
+    raw = str(path_str).strip()
+    if "\x00" in raw:
+        raise ValueError("Path contains null byte")
     if not roots:
         raise ValueError("No allowed roots configured")
 
-    raw = str(path_str).strip()
-    if _is_windows_style_path(raw) or any(_is_windows_style_path(r) for r in roots):
-        if not _is_windows_style_path(raw):
-            raise ValueError(f"Path outside allowed roots: {path_str!r}")
-        norm_target = _normalize_windows_path(raw)
+    if _is_windows_style_path(raw):
+        # On native Windows, resolve() defeats symlinks & directory junctions.
+        if os.name == "nt":
+            resolved_target = Path(raw).resolve()
+            norm_target = _canonical_path_str(str(resolved_target))
+        else:
+            resolved_target = Path(raw)
+            norm_target = _canonical_path_str(raw)
         for root in roots:
-            if not _is_windows_style_path(root):
+            r_str = str(root).strip()
+            if not _is_windows_style_path(r_str):
                 continue
-            norm_root = _normalize_windows_path(root).rstrip("/")
+            norm_root = _canonical_path_str(str(Path(r_str).resolve()) if os.name == "nt" else r_str)
             if norm_target == norm_root or norm_target.startswith(norm_root + "/"):
-                return Path(norm_target)
+                return resolved_target
         raise ValueError(f"Path escapes allowed roots: {path_str!r}")
 
     target_resolved = Path(raw).expanduser().resolve()
     for root in roots:
-        if not root or not str(root).strip():
+        r_str = str(root).strip()
+        if not r_str or _is_windows_style_path(r_str):
             continue
-        root_resolved = Path(str(root).strip()).expanduser().resolve()
+        root_resolved = Path(r_str).expanduser().resolve()
         try:
             target_resolved.relative_to(root_resolved)
             return target_resolved

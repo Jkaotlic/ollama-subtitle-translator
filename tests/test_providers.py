@@ -37,11 +37,11 @@ class _FakeSession:
         self._handler = handler
         self.calls = []
 
-    def post(self, url, json=None, headers=None, timeout=None, stream=False):
+    def post(self, url, json=None, headers=None, timeout=None, stream=False, allow_redirects=False):
         self.calls.append(("POST", url, json, headers, timeout))
         return self._handler("POST", url, json, headers)
 
-    def get(self, url, headers=None, timeout=None):
+    def get(self, url, headers=None, timeout=None, allow_redirects=False):
         self.calls.append(("GET", url, None, headers, timeout))
         return self._handler("GET", url, None, headers)
 
@@ -56,6 +56,8 @@ class TestModelPresets:
         assert "gemma4:12b" in ids
         assert "gemma4:e4b" in ids
         assert "translategemma:12b" in ids
+        assert ts.Translator._is_translation_only_model("hf.co/tencent/HY-MT1.5-7B-GGUF") is True
+        assert ts.Translator._is_translation_only_model("hf.co/ByteDance-Seed/Seed-X-PPO-7B-GGUF") is True
 
 
 class TestOllamaProvider:

@@ -728,7 +728,10 @@ class Translator:
         equally well, so aux_model is only needed for legacy narrow translation models (NLLB, ALMA, etc).
         """
         name = model_name.lower()
-        return any(tag in name for tag in ("translategemma", "nllb", "opus-mt", "madlad", "alma", "tower-"))
+        return any(
+            tag in name
+            for tag in ("translategemma", "nllb", "opus-mt", "madlad", "alma", "tower-", "hy-mt", "seed-x")
+        )
 
     def _glossary_block(self) -> str:
         """Build glossary instruction block for prompts.
@@ -819,8 +822,8 @@ class Translator:
         use_model = self.aux_model if self._translation_only else None
         result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3)
         # Free VRAM after aux task so translation model can reload
-        if use_model and use_model != self.model:
-            self._unload_model(use_model)
+        if use_model and use_model != self.model and self.unload_between_stages:
+            self._unload_model(use_model, provider=self.aux_provider)
         if result:
             self._context_analysis = result
             logger.info("analyze_context: got %d chars of analysis (model=%s)", len(result), use_model or self.model)
@@ -857,9 +860,9 @@ class Translator:
         user = f"Subtitle text:\n\n{sample}"
 
         use_model = self.aux_model if self._translation_only else None
-        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3)
-        if use_model and use_model != self.model:
-            self._unload_model(use_model)
+        result = self._call_llm(system, user, model=use_model, timeout=180, attempts=3, use_aux=True)
+        if use_model and use_model != self.model and self.unload_between_stages:
+            self._unload_model(use_model, provider=self.aux_provider)
         if not result:
             logger.warning("generate_glossary: model returned no result")
             return {}
@@ -985,9 +988,12 @@ class Translator:
             logger.warning("Failed to unload model %s: %s", target, e)
 
     def unload_own_models(self) -> None:
-        """Unload ONLY this Translator's own main/aux models (leaves unrelated models resident)."""
+        """Unload ONLY this Translator's own main/aux/review models (leaves unrelated models resident)."""
         seen = set()
-        for m, prov in ((self.model, self.main_provider), (self.aux_model, self.aux_provider)):
+        candidates = [(self.model, self.main_provider), (self.aux_model, self.aux_provider)]
+        if self.two_pass and self.review_model:
+            candidates.append((self.review_model, self.main_provider))
+        for m, prov in candidates:
             key = (m, id(prov))
             if m and key not in seen:
                 seen.add(key)
@@ -995,7 +1001,7 @@ class Translator:
 
     def _call_llm(self, system: str, user: str, model: Optional[str] = None,
                   timeout: int = 120, attempts: int = 3,
-                  num_ctx: Optional[int] = None) -> Optional[str]:
+                  num_ctx: Optional[int] = None, use_aux: bool = False) -> Optional[str]:
         """Send a chat request to the configured provider (or native Ollama fallback).
 
         num_ctx defaults to 8192 — Ollama's built-in default of 2048 truncates
@@ -1003,7 +1009,8 @@ class Translator:
         """
         use_model = model or self.model
         use_ctx = int(num_ctx) if num_ctx else self._default_num_ctx()
-        provider = self.aux_provider if (use_model == self.aux_model and self.aux_model != self.model) else self.main_provider
+        is_aux = use_aux or (use_model == self.aux_model and self.aux_model != self.model)
+        provider = self.aux_provider if is_aux else self.main_provider
         if provider is not None:
             last_err: Optional[Exception] = None
             for attempt in range(max(1, attempts)):
@@ -1165,7 +1172,7 @@ class Translator:
             )
             user_msg = _json.dumps(pairs, ensure_ascii=False)
             result = self._call_llm(system_msg, user_msg, model=use_model,
-                                    timeout=120, attempts=2)
+                                    timeout=120, attempts=2, use_aux=True)
             if not result:
                 for idx in batch_idxs:
                     scores[idx] = 3

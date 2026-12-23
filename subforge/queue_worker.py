@@ -323,6 +323,14 @@ class QueueWorker:
                 )
                 scores = translator.estimate_quality(originals, translations, use_llm_judge=False)
 
+            if self.cfg.max_cps > 0 and hasattr(translator, "_shorten"):
+                try:
+                    translations = ts.validate_reading_speed(
+                        blocks, translations, translator, max_cps=self.cfg.max_cps
+                    )
+                except Exception as exc:
+                    warnings.append(f"cps_validation_skipped: {exc}")
+
             report = (
                 getattr(translator, "_report", None)
                 if hasattr(translator, "_report")

@@ -128,6 +128,8 @@ class TestProbeSubtitleTracks:
 
 class TestExtractSubtitleTrack:
     def test_success(self, tmp_path, monkeypatch):
+        video = tmp_path / "video.mkv"
+        video.write_bytes(b"v")
         output = tmp_path / "out.srt"
 
         def mock_run(*args, **kwargs):
@@ -139,11 +141,13 @@ class TestExtractSubtitleTrack:
         monkeypatch.setattr("shutil.which", lambda cmd: f"/usr/bin/{cmd}")
         monkeypatch.setattr("subprocess.run", mock_run)
 
-        result = vu.extract_subtitle_track("/fake/video.mkv", 0, str(output))
+        result = vu.extract_subtitle_track(str(video), 0, str(output))
         assert result.exists()
         assert result.stat().st_size > 0
 
     def test_ffmpeg_failure(self, tmp_path, monkeypatch):
+        video = tmp_path / "video.mkv"
+        video.write_bytes(b"v")
         mock_result = MagicMock()
         mock_result.returncode = 1
         mock_result.stderr = "Stream not found"
@@ -152,7 +156,7 @@ class TestExtractSubtitleTrack:
         monkeypatch.setattr("subprocess.run", lambda *a, **kw: mock_result)
 
         with pytest.raises(RuntimeError, match="ffmpeg extraction failed"):
-            vu.extract_subtitle_track("/fake/video.mkv", 0, str(tmp_path / "out.srt"))
+            vu.extract_subtitle_track(str(video), 0, str(tmp_path / "out.srt"))
 
     def test_ffmpeg_not_installed(self, monkeypatch):
         monkeypatch.setattr("shutil.which", lambda cmd: None)
@@ -160,6 +164,8 @@ class TestExtractSubtitleTrack:
             vu.extract_subtitle_track("/fake/video.mkv", 0, "/tmp/out.srt")
 
     def test_empty_output(self, tmp_path, monkeypatch):
+        video = tmp_path / "video.mkv"
+        video.write_bytes(b"v")
         output = tmp_path / "out.srt"
 
         def mock_run(*args, **kwargs):
@@ -173,7 +179,7 @@ class TestExtractSubtitleTrack:
         monkeypatch.setattr("subprocess.run", mock_run)
 
         with pytest.raises(RuntimeError, match="empty output"):
-            vu.extract_subtitle_track("/fake/video.mkv", 0, str(output))
+            vu.extract_subtitle_track(str(video), 0, str(output))
 
 
 # --- format_track_label ---

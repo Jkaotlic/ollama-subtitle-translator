@@ -5,6 +5,7 @@ FFmpeg/ffprobe wrapper for extracting embedded subtitles from video files.
 
 import subprocess
 import json
+import re
 import shutil
 import os
 import sys
@@ -168,12 +169,13 @@ def resolve_video_path(user_path: str) -> str:
     return str(resolved)
 
 
-def _title_has_marker(title: str, markers: tuple) -> bool:
-    low = f" {title.lower()} "
-    for m in markers:
-        if m in low:
-            return True
-    return False
+_FORCED_RE = re.compile(r"(?<![a-zа-яё])(?:forced|signs|надписи)(?![a-zа-яё])", re.IGNORECASE | re.UNICODE)
+_HI_RE = re.compile(r"(?<![a-z])(?:sdh|cc|hearing impaired)(?![a-z])", re.IGNORECASE)
+_COMMENT_RE = re.compile(r"(?<![a-zа-яё])(?:commentary|комментари\w*)(?![a-zа-яё])", re.IGNORECASE | re.UNICODE)
+
+
+def _title_has_regex(title: str, pattern: re.Pattern) -> bool:
+    return bool(pattern.search(title or ""))
 
 
 def probe_media(video_path: str) -> MediaProbeResult:
@@ -233,10 +235,10 @@ def probe_media(video_path: str) -> MediaProbeResult:
             continue
 
         codec = stream.get("codec_name", "unknown")
-        is_forced = bool(disp.get("forced")) or _title_has_marker(title, (" forced", "forced ", "signs", "надписи"))
+        is_forced = bool(disp.get("forced")) or _title_has_regex(title, _FORCED_RE)
         is_default = bool(disp.get("default"))
-        is_hi = bool(disp.get("hearing_impaired")) or _title_has_marker(title, ("sdh", "hearing impaired", "(cc)", " cc "))
-        is_comment = bool(disp.get("comment")) or _title_has_marker(title, ("commentary", "комментари"))
+        is_hi = bool(disp.get("hearing_impaired")) or _title_has_regex(title, _HI_RE)
+        is_comment = bool(disp.get("comment")) or _title_has_regex(title, _COMMENT_RE)
 
         tracks.append(SubtitleTrack(
             index=stream.get("index", 0),
@@ -288,16 +290,21 @@ def extract_subtitle_track(video_path: str, sub_index: int, output_path: str,
     if not check_ffmpeg_available():
         raise RuntimeError("ffmpeg not found")
 
+    src_path = Path(video_path)
+    if not src_path.is_file():
+        raise FileNotFoundError(f"File not found: {video_path}")
+
     cmd = [
         "ffmpeg", "-y",
-        "-i", str(video_path),
+        "-protocol_whitelist", "file",
+        "-i", os.fspath(src_path.resolve()),
         "-map", f"0:s:{sub_index}",
         "-c:s", "srt",
-        str(output_path),
+        os.fspath(Path(output_path)),
     ]
 
     logger.info("extract cmd: %s", " ".join(cmd))
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
 
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg extraction failed: {result.stderr.strip()}")

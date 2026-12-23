@@ -36,7 +36,12 @@ class TestValidateIntegrationUrl:
             "http://169.254.0.10/status",
             "http://metadata.google.internal/computeMetadata/v1/",
             "http://METADATA.GOOGLE.INTERNAL/",
+            "http://metadata.google.internal./",
             "http://[::ffff:169.254.169.254]/",
+            "http://2852039166/",
+            "http://0xA9FEA9FE/",
+            f"http://{'.'.join(('100', '100', '100', '200'))}/latest/meta-data/",
+            "http://[fd00:ec2::254]/",
         ],
     )
     def test_rejects_bad_schemes_and_metadata_ips(self, bad_url):
@@ -155,6 +160,8 @@ class TestStateStore:
             assert g["MDR"] == "ОМО"
             assert g["Innie"] == "Интро"
             assert g["Outie"] == "Экстра"
+            # Case-insensitive duplicate auto term must not be added
+            assert store.merge_auto_glossary(key, {"lumon": "лумон_дубль"}) == 0
         finally:
             store.close()
 

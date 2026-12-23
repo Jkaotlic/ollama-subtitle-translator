@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from subforge.config import _canonical_path_str
+
 
 def _now() -> float:
     return time.time()
@@ -34,7 +36,8 @@ class StateStore:
             """
             CREATE TABLE IF NOT EXISTS library_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                resolved_path TEXT NOT NULL UNIQUE,
+                canonical_path TEXT NOT NULL UNIQUE,
+                resolved_path TEXT NOT NULL,
                 title TEXT NOT NULL,
                 sort_title TEXT NOT NULL DEFAULT '',
                 year INTEGER,
@@ -123,6 +126,19 @@ class StateStore:
             );
             """
         )
+        # Migrate older databases created before canonical_path was introduced
+        cols = {str(r[1]) for r in self._conn.execute("PRAGMA table_info(library_items)").fetchall()}
+        if "canonical_path" not in cols:
+            self._conn.execute("ALTER TABLE library_items ADD COLUMN canonical_path TEXT")
+            rows = self._conn.execute("SELECT id, resolved_path FROM library_items").fetchall()
+            for r in rows:
+                self._conn.execute(
+                    "UPDATE library_items SET canonical_path = ? WHERE id = ?",
+                    (_canonical_path_str(str(r["resolved_path"])), int(r["id"])),
+                )
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_library_canonical ON library_items(canonical_path)"
+        )
         self._conn.commit()
 
     def _row_to_item(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -146,46 +162,50 @@ class StateStore:
         d["warnings"] = json.loads(d.pop("warnings_json", "[]") or "[]")
         return d
 
-    def mark_catalog_seeded(self) -> None:
+    def mark_catalog_seeded(self, root: str | None = None) -> None:
+        key = f"catalog_seeded:{_canonical_path_str(root)}" if root else "catalog_seeded"
         with self._lock:
             self._conn.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES('catalog_seeded', ?)",
-                (str(_now()),),
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                (key, str(_now())),
             )
             self._conn.commit()
 
-    def has_catalog_seed(self) -> bool:
+    def has_catalog_seed(self, root: str | None = None) -> bool:
+        key = f"catalog_seeded:{_canonical_path_str(root)}" if root else "catalog_seeded"
         with self._lock:
             row = self._conn.execute(
-                "SELECT value FROM meta WHERE key='catalog_seeded'"
+                "SELECT value FROM meta WHERE key=?", (key,)
             ).fetchone()
             return row is not None
 
     def upsert_library_item(self, item: dict[str, Any]) -> int:
         now = _now()
         resolved_path = str(item["resolved_path"])
+        canon_path = _canonical_path_str(resolved_path)
         tracks_json = json.dumps(item.get("tracks", {}), ensure_ascii=False)
         qe_warnings_json = json.dumps(item.get("qe_warnings", []), ensure_ascii=False)
         sample_pairs_json = json.dumps(item.get("sample_pairs", []), ensure_ascii=False)
         with self._lock:
             existing = self._conn.execute(
-                "SELECT id FROM library_items WHERE resolved_path = ?",
-                (resolved_path,),
+                "SELECT id FROM library_items WHERE canonical_path = ?",
+                (canon_path,),
             ).fetchone()
             if existing is None:
                 cur = self._conn.execute(
                     """
                     INSERT INTO library_items (
-                        resolved_path, title, sort_title, year, kind, series_key,
+                        canonical_path, resolved_path, title, sort_title, year, kind, series_key,
                         season, episode, episode_title, source_app, media_id,
                         poster_source, poster_id, status, reason,
                         selected_source_kind, selected_source_path, selected_sub_index,
                         has_target_audio, tracks_json, output_path, draft_path,
                         qe_score, qe_warnings_json, sample_pairs_json,
                         emby_synced, size_bytes, mtime_ns, created_at, updated_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
+                        canon_path,
                         resolved_path,
                         str(item.get("title", Path(resolved_path).stem)),
                         str(item.get("sort_title", "")),
@@ -264,9 +284,10 @@ class StateStore:
             return self._row_to_item(row)
 
     def get_library_item_by_path(self, path: str) -> dict[str, Any] | None:
+        canon = _canonical_path_str(path)
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM library_items WHERE resolved_path = ?", (path,)
+                "SELECT * FROM library_items WHERE canonical_path = ?", (canon,)
             ).fetchone()
             return self._row_to_item(row)
 
@@ -335,9 +356,17 @@ class StateStore:
         force: bool = False,
         skip_tm_read: bool = False,
         sub_index: int | None = None,
+        allow_if_active: bool = True,
     ) -> int:
         now = _now()
         with self._lock:
+            if not allow_if_active:
+                active = self._conn.execute(
+                    "SELECT id FROM jobs WHERE item_id = ? AND status IN ('queued', 'running') LIMIT 1",
+                    (item_id,),
+                ).fetchone()
+                if active is not None:
+                    return int(active["id"])
             cur = self._conn.execute(
                 """
                 INSERT INTO jobs (
@@ -510,6 +539,22 @@ class StateStore:
         if not alias_key or not canonical_key:
             return
         with self._lock:
+            prev = self._conn.execute(
+                "SELECT canonical_key FROM series_aliases WHERE alias_key = ?",
+                (alias_key,),
+            ).fetchone()
+            if prev is not None and str(prev["canonical_key"]) != canonical_key:
+                old_canon = str(prev["canonical_key"])
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO series_aliases(alias_key, canonical_key) VALUES (?, ?)",
+                    (old_canon, canonical_key),
+                )
+                # Preserve existing glossary entries under the new canonical folder key
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO series_glossaries(series_key, src_term, tgt_term, source, updated_at) "
+                    "SELECT ?, src_term, tgt_term, source, updated_at FROM series_glossaries WHERE series_key = ?",
+                    (canonical_key, old_canon),
+                )
             self._conn.execute(
                 "INSERT OR REPLACE INTO series_aliases(alias_key, canonical_key) VALUES (?, ?)",
                 (alias_key, canonical_key),
@@ -519,12 +564,17 @@ class StateStore:
     def resolve_series_key(self, key: str) -> str:
         if not key:
             return key
+        current = key
         with self._lock:
-            row = self._conn.execute(
-                "SELECT canonical_key FROM series_aliases WHERE alias_key = ?",
-                (key,),
-            ).fetchone()
-            return str(row["canonical_key"]) if row is not None else key
+            for _ in range(5):
+                row = self._conn.execute(
+                    "SELECT canonical_key FROM series_aliases WHERE alias_key = ?",
+                    (current,),
+                ).fetchone()
+                if row is None or str(row["canonical_key"]) == current:
+                    break
+                current = str(row["canonical_key"])
+        return current
 
     def get_glossary(self, series_key: str) -> dict[str, str]:
         canon = self.resolve_series_key(series_key)
@@ -551,21 +601,29 @@ class StateStore:
             self._conn.commit()
 
     def merge_auto_glossary(self, series_key: str, terms: dict[str, str]) -> int:
-        """Insert auto-discovered terms only when the term does not already exist."""
+        """Insert auto-discovered terms only when no case-insensitive match exists."""
         canon = self.resolve_series_key(series_key)
         now = _now()
         added = 0
         with self._lock:
+            existing_low = {
+                str(r["src_term"]).strip().lower()
+                for r in self._conn.execute(
+                    "SELECT src_term FROM series_glossaries WHERE series_key = ?", (canon,)
+                ).fetchall()
+            }
             for src, tgt in terms.items():
                 s = str(src).strip()
                 t = str(tgt).strip()
-                if not s or not t:
+                if not s or not t or s.lower() in existing_low:
                     continue
                 cur = self._conn.execute(
                     "INSERT OR IGNORE INTO series_glossaries(series_key, src_term, tgt_term, source, updated_at) VALUES (?,?,?,'auto',?)",
                     (canon, s, t, now),
                 )
-                added += cur.rowcount
+                if cur.rowcount > 0:
+                    existing_low.add(s.lower())
+                    added += cur.rowcount
             self._conn.commit()
         return added
 

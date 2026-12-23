@@ -18,6 +18,7 @@ logger = logging.getLogger("subforge.library")
 
 _EPISODE_RE = re.compile(r"[Ss](\d{1,2})[Ee](\d{1,3})")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_SEASON_DIR_RE = re.compile(r"^(?:season\s*\d+|s\d{1,2}|specials)$", re.IGNORECASE)
 
 
 def compute_series_key(video_path: Path, media_root: Path) -> str:
@@ -104,8 +105,11 @@ class LibraryScanner:
         return movies_by_path, series_by_path
 
     def scan_all(self, is_initial_override: bool | None = None) -> dict[str, int]:
-        """Scan every configured `media_root` and persist statuses in SQLite."""
-        is_initial = (not self.store.has_catalog_seed()) if is_initial_override is None else is_initial_override
+        """Scan every configured `media_root` and persist statuses in SQLite.
+
+        Tracks initial seeding per media root so an offline USB/NAS root does NOT
+        burn its entire backlog once it comes back online.
+        """
         movies_idx, series_idx = self._build_arr_indexes()
 
         stats = {"scanned": 0, "new": 0, "enqueued": 0, "skipped": 0, "errors": 0}
@@ -114,6 +118,11 @@ class LibraryScanner:
             if not root_path.exists():
                 logger.warning("Media root does not exist, skipping: %s", root_path)
                 continue
+            root_is_initial = (
+                (not self.store.has_catalog_seed(str(root_path)))
+                if is_initial_override is None
+                else is_initial_override
+            )
             for entry in sorted(root_path.rglob("*")):
                 if not entry.is_file() or entry.name.startswith("."):
                     continue
@@ -155,7 +164,7 @@ class LibraryScanner:
                                 "year": s.get("year"),
                             }
 
-                    allow_auto = (not is_initial) or (not self.cfg.auto_translate_new_only)
+                    allow_auto = (not root_is_initial) or (not self.cfg.auto_translate_new_only)
                     result = self.scan_single_file(
                         str(resolved),
                         trigger="scan",
@@ -172,8 +181,8 @@ class LibraryScanner:
                     stats["errors"] += 1
                     logger.warning("Failed scanning %s: %s", entry, exc)
 
-        if is_initial:
-            self.store.mark_catalog_seeded()
+            if root_is_initial:
+                self.store.mark_catalog_seeded(str(root_path))
         return stats
 
     def scan_single_file(
@@ -207,8 +216,11 @@ class LibraryScanner:
 
         series_key = ""
         if kind == "series":
-            base_root = Path(mr.path).resolve() if mr else resolved.parent.parent
-            series_key = compute_series_key(resolved, base_root)
+            if mr is not None:
+                series_key = compute_series_key(resolved, Path(mr.path).resolve())
+            else:
+                show_dir = resolved.parent.parent if _SEASON_DIR_RE.match(resolved.parent.name) else resolved.parent
+                series_key = os.path.normcase(str(show_dir)).replace("\\", "/").rstrip("/")
             if meta.get("series_id") is not None:
                 self.store.register_series_alias(f"sonarr:{meta['series_id']}", series_key)
 
@@ -267,18 +279,21 @@ class LibraryScanner:
         if (
             allow_enqueue
             and decision.status == "needs_target"
-            and (is_upgrade or not self.store.has_active_job_for_item(item_id))
+            and (not preserve_status or is_upgrade)
         ):
-            job_id = self.store.enqueue_job(
-                item_id=item_id,
-                source_path=str(resolved),
-                trigger=trigger,
-                priority=5 if is_upgrade else 0,
-                force=bool(is_upgrade),
-                skip_tm_read=bool(is_upgrade),
-                sub_index=decision.selected_sub_index,
-            )
-            enqueued = True
+            prior_active = self.store.has_active_job_for_item(item_id)
+            if is_upgrade or not prior_active:
+                job_id = self.store.enqueue_job(
+                    item_id=item_id,
+                    source_path=str(resolved),
+                    trigger=trigger,
+                    priority=5 if is_upgrade else 0,
+                    force=bool(is_upgrade),
+                    skip_tm_read=bool(is_upgrade),
+                    sub_index=decision.selected_sub_index,
+                    allow_if_active=bool(is_upgrade),
+                )
+                enqueued = True
 
         return {
             "item_id": item_id,

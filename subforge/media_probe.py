@@ -74,8 +74,23 @@ class SubtitleDecision:
     tracks_summary: dict[str, Any] = field(default_factory=dict)
 
 
+_ALLOWED_QUALIFIERS = {
+    "forced", "signs", "songs", "sdh", "hi", "cc", "default", "full",
+    "sub", "subs", "utf8", "commentary", "надписи", "комментарий", "комментарии",
+}
+_REGION_SUBTAGS = {
+    "us", "gb", "uk", "ca", "au", "ru", "mx", "es", "br", "pt", "de", "fr",
+    "it", "jp", "kr", "cn", "tw", "hans", "hant", "latn", "cyrl",
+}
+
+
 def scan_sidecars(video_path: Path) -> list[SidecarSubtitle]:
-    """Scan the video's parent directory for sibling subtitle files matching its stem."""
+    """Scan the video's parent directory for sibling subtitle files matching its stem.
+
+    Rejects unrelated sibling editions (e.g. `Movie.2024.Extended.ru.srt` for `Movie.2024.mkv`)
+    by requiring every token in `remainder` to be a valid language/region tag,
+    known subtitle qualifier, or numeric index.
+    """
     parent = video_path.parent
     if not parent.exists():
         return []
@@ -96,12 +111,19 @@ def scan_sidecars(video_path: Path) -> list[SidecarSubtitle]:
             continue
         tokens = [t.lower() for t in _TOKEN_SPLIT_RE.split(remainder) if t]
         lang = ""
+        valid = True
         for tok in tokens:
             if tok in _LANG_MAP:
-                lang = _LANG_MAP[tok]
-                break
+                if not lang:
+                    lang = _LANG_MAP[tok]
+                continue
+            if tok in _ALLOWED_QUALIFIERS or tok in _REGION_SUBTAGS or tok.isdigit():
+                continue
+            valid = False
+            break
+        if not valid:
+            continue
         if not lang:
-            # Check BCP-47 hyphenated pairs inside dot-separated parts
             for part in remainder.split("."):
                 norm = normalize_lang(part)
                 if norm in _LANG_MAP.values():
@@ -113,9 +135,9 @@ def scan_sidecars(video_path: Path) -> list[SidecarSubtitle]:
                 path=entry,
                 lang=lang,
                 ext=ext,
-                is_forced=("forced" in tok_set or "signs" in tok_set),
+                is_forced=bool(tok_set & {"forced", "signs", "надписи"}),
                 is_sdh=bool(tok_set & {"sdh", "hi", "cc"}),
-                is_commentary=("commentary" in tok_set),
+                is_commentary=bool(tok_set & {"commentary", "комментарий", "комментарии"}),
             )
         )
     return found
@@ -251,9 +273,12 @@ def evaluate_media_file(
             tracks_summary=summary,
         )
 
-    # 4. Distinguish image-only source subtitles vs no subtitles at all
+    # 4. Distinguish image-only source subtitles (ignoring forced/commentary) vs none at all
     has_image_src = any(
-        normalize_lang(t.language) == src and t.is_image
+        normalize_lang(t.language) == src
+        and t.is_image
+        and not t.is_forced
+        and not t.is_commentary
         for t in probe.subtitle_tracks
     )
     if has_image_src:
