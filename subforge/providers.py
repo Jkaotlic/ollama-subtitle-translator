@@ -16,21 +16,33 @@ logger = logging.getLogger("subforge.providers")
 # Verified late-2026 Ollama library tags + specialized EN->RU GGUF slots
 MODEL_PRESETS: list[dict[str, Any]] = [
     {
-        "id": "qwen3.5:9b",
-        "name": "Qwen 3.5 9B",
-        "vram": "~6.2 GB",
+        "id": "gemma4:12b",
+        "name": "Gemma 4 12B",
+        "vram": "~8.2 GB",
+        "vram_gb": 8.2,
+        "size_gb": 8.0,
+        "quality_score": 4.7,
+        "speed_tier": "balanced",
+        "can_be_aux": True,
+        "pullable_ollama": True,
         "tier": "12gb",
-        "role": "Balanced multilingual context, glossary & QE",
+        "role": "Best dialogue phrasing & slang for 12 GB GPUs (RTX 3060 winner)",
         "provider": "ollama",
         "recommended": True,
         "translation_only": False,
     },
     {
-        "id": "gemma4:12b",
-        "name": "Gemma 4 12B",
-        "vram": "~8.2 GB",
+        "id": "qwen3.5:9b",
+        "name": "Qwen 3.5 9B",
+        "vram": "~6.2 GB",
+        "vram_gb": 6.2,
+        "size_gb": 6.6,
+        "quality_score": 4.3,
+        "speed_tier": "balanced",
+        "can_be_aux": True,
+        "pullable_ollama": True,
         "tier": "12gb",
-        "role": "Natural dialogue phrasing (check 8K ctx fit on 12 GB)",
+        "role": "Balanced editor, glossary & cross-model QE judge",
         "provider": "ollama",
         "recommended": False,
         "translation_only": False,
@@ -39,8 +51,30 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "gemma4:e4b",
         "name": "Gemma 4 E4B",
         "vram": "~5.4 GB",
-        "tier": "12gb",
-        "role": "Fast lightweight fallback (140 languages)",
+        "vram_gb": 5.4,
+        "size_gb": 4.9,
+        "quality_score": 3.8,
+        "speed_tier": "fast",
+        "can_be_aux": True,
+        "pullable_ollama": True,
+        "tier": "8gb",
+        "role": "Fast lightweight model for 6–8 GB GPUs (140 languages)",
+        "provider": "ollama",
+        "recommended": False,
+        "translation_only": False,
+    },
+    {
+        "id": "qwen3:4b",
+        "name": "Qwen 3 4B",
+        "vram": "~3.2 GB",
+        "vram_gb": 3.2,
+        "size_gb": 2.5,
+        "quality_score": 3.3,
+        "speed_tier": "fast",
+        "can_be_aux": True,
+        "pullable_ollama": True,
+        "tier": "6gb",
+        "role": "Compact option for 4–6 GB GPUs or CPU fallback",
         "provider": "ollama",
         "recommended": False,
         "translation_only": False,
@@ -49,6 +83,12 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "translategemma:12b",
         "name": "TranslateGemma 12B",
         "vram": "~8.4 GB",
+        "vram_gb": 8.4,
+        "size_gb": 8.1,
+        "quality_score": 4.1,
+        "speed_tier": "balanced",
+        "can_be_aux": False,
+        "pullable_ollama": True,
         "tier": "12gb",
         "role": "Dedicated translation model (pairs with aux model for QE)",
         "provider": "ollama",
@@ -59,8 +99,14 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "hf.co/tencent/HY-MT1.5-7B-GGUF",
         "name": "Tencent HY-MT 1.5 7B (GGUF)",
         "vram": "~4.8 GB",
-        "tier": "12gb",
-        "role": "Dedicated MT with strong tag/punctuation fidelity",
+        "vram_gb": 4.8,
+        "size_gb": 4.6,
+        "quality_score": 4.2,
+        "speed_tier": "fast",
+        "can_be_aux": False,
+        "pullable_ollama": False,
+        "tier": "8gb",
+        "role": "Dedicated MT with strong tag/punctuation fidelity (llama-server)",
         "provider": "openai_compat",
         "recommended": False,
         "translation_only": True,
@@ -69,8 +115,14 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "hf.co/ByteDance-Seed/Seed-X-PPO-7B-GGUF",
         "name": "ByteDance Seed-X 7B (GGUF)",
         "vram": "~4.9 GB",
-        "tier": "12gb",
-        "role": "Dedicated 7B EN->RU media & idiom translator",
+        "vram_gb": 4.9,
+        "size_gb": 4.7,
+        "quality_score": 4.2,
+        "speed_tier": "fast",
+        "can_be_aux": False,
+        "pullable_ollama": False,
+        "tier": "8gb",
+        "role": "Dedicated 7B EN->RU media & idiom translator (llama-server)",
         "provider": "openai_compat",
         "recommended": False,
         "translation_only": True,
@@ -79,6 +131,12 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "gemma4:26b",
         "name": "Gemma 4 26B",
         "vram": "~16 GB",
+        "vram_gb": 16.0,
+        "size_gb": 16.0,
+        "quality_score": 4.8,
+        "speed_tier": "heavy",
+        "can_be_aux": True,
+        "pullable_ollama": True,
         "tier": "24gb",
         "role": "High-capacity multimodal model (24 GB+ VRAM)",
         "provider": "ollama",
@@ -89,6 +147,12 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "qwen3.5:27b",
         "name": "Qwen 3.5 27B",
         "vram": "~17 GB",
+        "vram_gb": 17.0,
+        "size_gb": 17.0,
+        "quality_score": 4.9,
+        "speed_tier": "heavy",
+        "can_be_aux": True,
+        "pullable_ollama": True,
         "tier": "24gb",
         "role": "Strong long-context localization (24 GB+ VRAM)",
         "provider": "ollama",
@@ -99,6 +163,12 @@ MODEL_PRESETS: list[dict[str, Any]] = [
         "id": "qwen3.8:27b",
         "name": "Qwen 3.8 27B",
         "vram": "~17 GB",
+        "vram_gb": 17.0,
+        "size_gb": 17.0,
+        "quality_score": 5.0,
+        "speed_tier": "heavy",
+        "can_be_aux": True,
+        "pullable_ollama": True,
         "tier": "24gb",
         "role": "Flagship open model (24 GB+ VRAM)",
         "provider": "ollama",
@@ -138,6 +208,10 @@ class LLMProvider(ABC):
     def pull(self, model: str) -> Iterator[dict[str, Any]]:
         """Stream model download events (Ollama only; no-op elsewhere)."""
         yield {"status": "unsupported", "detail": f"Pull not supported for model {model}"}
+
+    def delete(self, model: str) -> bool:
+        """Delete a model from the backend if supported."""
+        return False
 
 
 class OllamaProvider(LLMProvider):
@@ -212,7 +286,10 @@ class OllamaProvider(LLMProvider):
             json={"name": model, "stream": True},
             stream=True,
             timeout=3600,
+            allow_redirects=False,
         )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Ollama /api/pull HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}")
         for line in resp.iter_lines(decode_unicode=True):
             if not line:
                 continue
@@ -220,6 +297,21 @@ class OllamaProvider(LLMProvider):
                 yield json.loads(line)
             except json.JSONDecodeError:
                 continue
+
+    def delete(self, model: str) -> bool:
+        target = (model or "").strip()
+        if not target:
+            return False
+        resp = self._session.delete(
+            f"{self.base_url}/api/delete",
+            json={"name": target},
+            timeout=30,
+            allow_redirects=False,
+        )
+        if 200 <= resp.status_code < 300:
+            logger.info("Deleted Ollama model %s", target)
+            return True
+        raise RuntimeError(f"Ollama /api/delete HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}")
 
     def health(self) -> dict[str, Any]:
         try:

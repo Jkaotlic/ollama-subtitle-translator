@@ -26,12 +26,134 @@ from subforge.config import (
     validate_integration_url,
 )
 from subforge.db import StateStore
+from subforge.hardware import detect_hardware, evaluate_models, validate_model_name
 from subforge.integrations import EmbyClient, RadarrClient, SonarrClient, TelegramNotifier, map_path
 from subforge.library import LibraryScanner
 from subforge.providers import MODEL_PRESETS, create_provider
 from subforge.queue_worker import EventBus, QueueWorker
 
 logger = logging.getLogger("subforge.api_v2")
+
+
+class ModelPullManager:
+    """Thread-safe background downloader for Ollama models with SSE progress."""
+
+    def __init__(self, event_bus: EventBus) -> None:
+        self._bus = event_bus
+        self._lock = threading.Lock()
+        self._pulls: dict[str, dict[str, Any]] = {}
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._pulls.items()}
+
+    def _set_state(self, model: str, state: dict[str, Any], emit: bool = True) -> None:
+        state["updated_at"] = time.time()
+        with self._lock:
+            self._pulls[model] = dict(state)
+        if emit:
+            self._bus.publish({"type": "model_pull", "model": model, **state})
+
+    def start_sequence(
+        self,
+        models: list[str],
+        provider_factory: Any,
+        on_done: Any = None,
+        per_model_select: dict[str, str] | None = None,
+    ) -> list[str]:
+        unique: list[str] = []
+        for m in models:
+            if m and m not in unique:
+                unique.append(m)
+        with self._lock:
+            to_start = [
+                m for m in unique
+                if self._pulls.get(m, {}).get("status") not in ("queued", "pulling")
+            ]
+            for m in to_start:
+                self._pulls[m] = {
+                    "model": m,
+                    "status": "queued",
+                    "progress": 0.0,
+                    "completed_bytes": 0,
+                    "total_bytes": 0,
+                    "detail": "Queued",
+                    "error": "",
+                    "updated_at": time.time(),
+                }
+        if not to_start:
+            return []
+
+        def _worker() -> None:
+            all_ok = True
+            for m in to_start:
+                last_emit = 0.0
+                self._set_state(m, {
+                    "model": m,
+                    "status": "pulling",
+                    "progress": 0.0,
+                    "completed_bytes": 0,
+                    "total_bytes": 0,
+                    "detail": "Starting download",
+                    "error": "",
+                })
+                try:
+                    prov = provider_factory()
+                    for ev in prov.pull(m):
+                        if not isinstance(ev, dict):
+                            continue
+                        if ev.get("error"):
+                            raise RuntimeError(str(ev["error"]))
+                        status_txt = str(ev.get("status") or "")
+                        comp = int(ev.get("completed") or 0)
+                        tot = int(ev.get("total") or 0)
+                        pct = round((comp * 100.0 / tot), 1) if tot > 0 else (100.0 if status_txt == "success" else 0.0)
+                        now = time.time()
+                        should_emit = status_txt == "success" or (now - last_emit >= 0.4)
+                        self._set_state(m, {
+                            "model": m,
+                            "status": "pulling",
+                            "progress": pct,
+                            "completed_bytes": comp,
+                            "total_bytes": tot,
+                            "detail": status_txt,
+                            "error": "",
+                        }, emit=should_emit)
+                        if should_emit:
+                            last_emit = now
+                    role = (per_model_select or {}).get(m, "")
+                    if role and on_done:
+                        on_done([m], role)
+                    self._set_state(m, {
+                        "model": m,
+                        "status": "done",
+                        "progress": 100.0,
+                        "completed_bytes": 0,
+                        "total_bytes": 0,
+                        "detail": "Ready",
+                        "error": "",
+                    })
+                except Exception as exc:
+                    all_ok = False
+                    logger.warning("Model pull failed for %s: %s", m, exc)
+                    self._set_state(m, {
+                        "model": m,
+                        "status": "error",
+                        "progress": 0.0,
+                        "completed_bytes": 0,
+                        "total_bytes": 0,
+                        "detail": "Error",
+                        "error": str(exc)[:300],
+                    })
+            if all_ok and on_done and not per_model_select:
+                try:
+                    on_done(to_start, "pair")
+                except Exception as exc:
+                    logger.warning("Post-pull callback failed: %s", exc)
+
+        t = threading.Thread(target=_worker, name="subforge-model-pull", daemon=True)
+        t.start()
+        return to_start
 
 
 @dataclass
@@ -48,12 +170,26 @@ class AppContext:
     telegram: TelegramNotifier
     _poster_cache: dict[str, tuple[bytes, str, float]] | None = None
     _lock: threading.RLock | None = None
+    _hw_cache: tuple[dict[str, Any], float] | None = None
+    _pull_mgr: ModelPullManager | None = None
 
     def __post_init__(self) -> None:
         if self._poster_cache is None:
             self._poster_cache = {}
         if self._lock is None:
             self._lock = threading.RLock()
+        if self._pull_mgr is None:
+            self._pull_mgr = ModelPullManager(self.event_bus)
+
+    def get_hardware(self, refresh: bool = False) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            if not refresh and self._hw_cache is not None and (now - self._hw_cache[1]) < 30.0:
+                return self._hw_cache[0]
+        hw = detect_hardware(data_dir=self.cfg.data_dir)
+        with self._lock:
+            self._hw_cache = (hw, time.time())
+        return hw
 
     def reload_clients(self) -> None:
         self.radarr = RadarrClient(self.cfg.radarr)
@@ -387,7 +523,152 @@ def create_api_v2_blueprint(ctx: AppContext) -> Blueprint:
             "health": health,
             "main_model": ctx.cfg.main_llm.model,
             "aux_model": ctx.cfg.aux_llm.model,
+            "provider_kind": ctx.cfg.main_llm.kind,
+            "pulls": ctx._pull_mgr.snapshot(),
         })
+
+    def _apply_model_selection(main_model: str | None = None, aux_model: str | None = None) -> None:
+        with ctx._lock:
+            new_cfg = copy.deepcopy(ctx.cfg)
+            if main_model:
+                new_cfg.main_llm.model = validate_model_name(main_model)
+            if aux_model:
+                new_cfg.aux_llm.model = validate_model_name(aux_model)
+            save_config(new_cfg, ctx.config_path)
+            ctx.cfg = new_cfg
+            ctx.reload_clients()
+
+    @bp.route("/api/v2/hardware", methods=["GET"])
+    def hardware_advisor():
+        refresh = request.args.get("refresh", "0").lower() in ("1", "true", "yes")
+        hw = ctx.get_hardware(refresh=refresh)
+        installed: list[str] = []
+        health: dict[str, Any] = {"ok": False}
+        try:
+            prov = create_provider(ctx.cfg.main_llm)
+            health = prov.health()
+            installed = health.get("models", []) if health.get("ok") else []
+        except Exception as exc:
+            health = {"ok": False, "error": str(exc)}
+        evaluated = evaluate_models(
+            hw=hw,
+            presets=MODEL_PRESETS,
+            installed_models=installed,
+            active_main=ctx.cfg.main_llm.model,
+            active_aux=ctx.cfg.aux_llm.model,
+            pulls=ctx._pull_mgr.snapshot(),
+        )
+        return jsonify({
+            "hardware": hw,
+            "health": health,
+            "main_model": ctx.cfg.main_llm.model,
+            "aux_model": ctx.cfg.aux_llm.model,
+            "provider_kind": ctx.cfg.main_llm.kind,
+            **evaluated,
+        })
+
+    @bp.route("/api/v2/models/pulls", methods=["GET"])
+    def list_model_pulls():
+        return jsonify({"pulls": ctx._pull_mgr.snapshot()})
+
+    @bp.route("/api/v2/models/pull", methods=["POST"])
+    def pull_model():
+        if ctx.cfg.main_llm.kind != "ollama":
+            return jsonify({"ok": False, "error": "In-app download is supported only for Ollama provider"}), 400
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "invalid payload"}), 400
+        try:
+            if isinstance(body.get("models"), list) and body["models"]:
+                models = [validate_model_name(m) for m in body["models"]]
+                apply_pair = bool(body.get("apply_pair"))
+
+                def _on_pair(done_list: list[str], _role: str) -> None:
+                    if apply_pair and len(models) >= 2:
+                        _apply_model_selection(main_model=models[0], aux_model=models[1])
+                    elif apply_pair and len(models) == 1:
+                        _apply_model_selection(main_model=models[0], aux_model=models[0])
+
+                started = ctx._pull_mgr.start_sequence(
+                    models,
+                    provider_factory=lambda: create_provider(ctx.cfg.main_llm),
+                    on_done=(_on_pair if apply_pair else None),
+                )
+                return jsonify({"ok": True, "started": started, "pulls": ctx._pull_mgr.snapshot()}), 202
+
+            model = validate_model_name(body.get("model", ""))
+            auto_select = str(body.get("auto_select") or "").strip().lower()
+            if auto_select not in ("", "main", "aux", "both"):
+                return jsonify({"ok": False, "error": "invalid auto_select"}), 400
+
+            def _on_single(_done: list[str], role: str) -> None:
+                if role == "main":
+                    _apply_model_selection(main_model=model)
+                elif role == "aux":
+                    _apply_model_selection(aux_model=model)
+                elif role == "both":
+                    _apply_model_selection(main_model=model, aux_model=model)
+
+            started = ctx._pull_mgr.start_sequence(
+                [model],
+                provider_factory=lambda: create_provider(ctx.cfg.main_llm),
+                on_done=(_on_single if auto_select else None),
+                per_model_select=({model: auto_select} if auto_select else None),
+            )
+            return jsonify({"ok": True, "started": started, "model": model, "pulls": ctx._pull_mgr.snapshot()}), 202
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @bp.route("/api/v2/models/select", methods=["POST"])
+    def select_model():
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "invalid payload"}), 400
+        try:
+            main_m = body.get("main_model")
+            aux_m = body.get("aux_model")
+            if not main_m and not aux_m:
+                model = validate_model_name(body.get("model", ""))
+                role = str(body.get("role") or "main").strip().lower()
+                if role == "main":
+                    main_m = model
+                elif role == "aux":
+                    aux_m = model
+                elif role == "both":
+                    main_m, aux_m = model, model
+                else:
+                    return jsonify({"ok": False, "error": "invalid role"}), 400
+            _apply_model_selection(main_model=main_m, aux_model=aux_m)
+            return jsonify({
+                "ok": True,
+                "main_model": ctx.cfg.main_llm.model,
+                "aux_model": ctx.cfg.aux_llm.model,
+            })
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @bp.route("/api/v2/models/delete", methods=["POST"])
+    def delete_model():
+        if ctx.cfg.main_llm.kind != "ollama":
+            return jsonify({"ok": False, "error": "Delete is supported only for Ollama provider"}), 400
+        body = request.get_json(silent=True) or {}
+        try:
+            model = validate_model_name(body.get("model", "") if isinstance(body, dict) else "")
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        norm = model.lower().removesuffix(":latest")
+        if norm in (
+            ctx.cfg.main_llm.model.lower().removesuffix(":latest"),
+            ctx.cfg.aux_llm.model.lower().removesuffix(":latest"),
+        ):
+            return jsonify({"ok": False, "error": "Cannot delete an actively selected model"}), 409
+        try:
+            prov = create_provider(ctx.cfg.main_llm)
+            prov.delete(model)
+            return jsonify({"ok": True, "deleted": model})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
 
     @bp.route("/api/v2/settings", methods=["GET", "PUT"])
     def settings():

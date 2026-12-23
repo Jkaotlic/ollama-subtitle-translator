@@ -6,6 +6,7 @@
     ru: {
       tab_library: "Библиотека",
       tab_queue: "Очередь",
+      tab_models: "Модели",
       tab_manual: "Вручную",
       tab_settings: "Настройки",
       filter_needs: "Ждут перевода",
@@ -69,10 +70,37 @@
       style_neutral: "Нейтральный",
       opt_context: "Анализ контекста и сюжета",
       opt_polish: "Редакторский проход (aux LLM)",
+      hw_gpu: "Видеокарта",
+      hw_vram: "VRAM (эффект.)",
+      hw_ram: "ОЗУ",
+      hw_disk: "Свободно на диске",
+      hw_cpu: "Потоки CPU",
+      hw_refresh: "Обновить железо",
+      hw_none_gpu: "Только CPU",
+      rec_title: "Рекомендуемая связка под ваше железо",
+      rec_apply: "Применить связку",
+      rec_download_apply: "Скачать и применить",
+      fit_optimal: "Идеально",
+      fit_fits: "Подойдёт",
+      fit_tight: "Впритык",
+      fit_too_big: "Мало VRAM",
+      mdl_installed: "Скачана",
+      mdl_active_main: "Основная",
+      mdl_active_aux: "Сверка (aux)",
+      mdl_download: "Скачать",
+      mdl_downloading: "Загрузка...",
+      mdl_set_main: "Сделать основной",
+      mdl_set_aux: "Для сверки",
+      mdl_delete: "Удалить",
+      mdl_custom_title: "Скачать любую модель Ollama по тегу",
+      mdl_extra_title: "Другие установленные модели Ollama",
+      mdl_openai_note: "Режим OpenAI-compatible: загрузка внутри приложения доступна только для Ollama.",
+      mdl_confirm_del: "Удалить модель из Ollama?",
     },
     en: {
       tab_library: "Library",
       tab_queue: "Queue",
+      tab_models: "Models",
       tab_manual: "Manual",
       tab_settings: "Settings",
       filter_needs: "Needs translation",
@@ -136,6 +164,32 @@
       style_neutral: "Neutral",
       opt_context: "Context & synopsis analysis",
       opt_polish: "Editor polish pass (aux LLM)",
+      hw_gpu: "GPU",
+      hw_vram: "VRAM (eff.)",
+      hw_ram: "RAM",
+      hw_disk: "Disk free",
+      hw_cpu: "CPU threads",
+      hw_refresh: "Refresh hardware",
+      hw_none_gpu: "CPU only",
+      rec_title: "Recommended pair for your hardware",
+      rec_apply: "Apply pair",
+      rec_download_apply: "Download & apply",
+      fit_optimal: "Optimal",
+      fit_fits: "Fits",
+      fit_tight: "Tight",
+      fit_too_big: "Too big",
+      mdl_installed: "Installed",
+      mdl_active_main: "Main",
+      mdl_active_aux: "Editor (aux)",
+      mdl_download: "Download",
+      mdl_downloading: "Downloading...",
+      mdl_set_main: "Set Main",
+      mdl_set_aux: "Set Aux",
+      mdl_delete: "Delete",
+      mdl_custom_title: "Pull any custom Ollama tag",
+      mdl_extra_title: "Other installed Ollama models",
+      mdl_openai_note: "OpenAI-compatible mode: in-app downloads require the Ollama provider.",
+      mdl_confirm_del: "Delete model from Ollama?",
     },
   };
 
@@ -152,7 +206,9 @@
     counts: { all: 0, needs: 0, done: 0 },
     jobs: [],
     settings: null,
-    models: { presets: [], installed: [], health: { ok: false }, main_model: "" },
+    models: { presets: [], installed: [], health: { ok: false }, main_model: "", aux_model: "" },
+    hwData: null,
+    pulls: {},
     tmStats: { count: 0, db_size_bytes: 0 },
     liveExpanded: false,
     recentLogs: [],
@@ -512,6 +568,117 @@
     </form>`;
   }
 
+  function renderModels() {
+    const hd = state.hwData;
+    if (!hd) {
+      return `<div class="panel"><div class="media-meta">Loading hardware &amp; models...</div></div>`;
+    }
+    const hw = hd.hardware || {};
+    const gpuName = (hw.gpus && hw.gpus.length)
+      ? `${hw.gpus[0].name}${hw.gpus[0].unified ? " (unified)" : ""}`
+      : t("hw_none_gpu");
+    const rec = hd.recommended_pair || {};
+    const models = hd.models || [];
+    const byId = Object.fromEntries(models.map((m) => [m.id, m]));
+    const recMainInstalled = Boolean(byId[rec.main] && byId[rec.main].installed);
+    const recAuxInstalled = Boolean(byId[rec.aux] && byId[rec.aux].installed);
+    const bothInstalled = recMainInstalled && recAuxInstalled;
+    const isOllama = hd.provider_kind === "ollama";
+    const missingPair = [rec.main, rec.aux].filter((id, idx, arr) => id && arr.indexOf(id) === idx && !(byId[id] && byId[id].installed));
+
+    const cardsHtml = models.map((m) => {
+      const pull = state.pulls[m.id] || m.pull || null;
+      const isPulling = pull && (pull.status === "pulling" || pull.status === "queued");
+      const pct = pull ? Math.round(pull.progress || 0) : 0;
+      const canPull = isOllama && m.pullable_ollama !== false;
+      const fitCls = `fit-badge fit-${escapeHtml(m.fit || "fits")}`;
+      const isRec = Boolean(m.recommended_main || m.recommended_aux);
+      return `<article class="model-card ${isRec ? "is-rec" : ""}" data-model-card="${escapeHtml(m.id)}">
+        <div class="model-card-head">
+          <div>
+            <h4 class="model-title">${escapeHtml(m.name || m.id)}</h4>
+            <div class="model-id">${escapeHtml(m.id)}</div>
+          </div>
+          <span class="${fitCls}" title="${escapeHtml(m.fit_reason || "")}">${escapeHtml(t("fit_" + (m.fit || "fits")))}</span>
+        </div>
+        <div class="model-role">${escapeHtml(m.role || "")}</div>
+        <div class="model-badges">
+          <span class="badge badge-neutral">${escapeHtml(m.vram || `~${m.vram_gb || "?"} GB`)}</span>
+          ${m.size_gb ? `<span class="badge badge-neutral">${escapeHtml(m.size_gb)} GB</span>` : ""}
+          ${m.installed ? `<span class="badge badge-ok">✓ ${escapeHtml(t("mdl_installed"))}</span>` : ""}
+          ${m.active_main ? `<span class="badge badge-accent">${escapeHtml(t("mdl_active_main"))}</span>` : ""}
+          ${m.active_aux ? `<span class="badge badge-run">${escapeHtml(t("mdl_active_aux"))}</span>` : ""}
+        </div>
+        <div class="pull-progress ${isPulling ? "" : "hidden"}" data-pull-box="${escapeHtml(m.id)}">
+          <div class="pull-track"><div class="pull-fill" data-pull-fill="${escapeHtml(m.id)}" style="width:${pct}%"></div></div>
+          <div class="pull-meta"><span data-pull-detail="${escapeHtml(m.id)}">${escapeHtml((pull && pull.detail) || "")}</span><span data-pull-pct="${escapeHtml(m.id)}">${pct}%</span></div>
+        </div>
+        <div class="model-actions">
+          ${m.installed
+            ? `${!m.active_main ? `<button type="button" class="btn btn-accent" data-action="select-model" data-model="${escapeHtml(m.id)}" data-role="main">${escapeHtml(t("mdl_set_main"))}</button>` : ""}
+               ${!m.active_aux && m.can_be_aux !== false ? `<button type="button" class="btn" data-action="select-model" data-model="${escapeHtml(m.id)}" data-role="aux">${escapeHtml(t("mdl_set_aux"))}</button>` : ""}
+               ${isOllama && !m.active_main && !m.active_aux ? `<button type="button" class="btn btn-err" data-action="delete-model" data-model="${escapeHtml(m.id)}">${escapeHtml(t("mdl_delete"))}</button>` : ""}`
+            : canPull
+              ? `<button type="button" class="btn btn-accent" data-action="pull-model" data-model="${escapeHtml(m.id)}" ${isPulling ? "disabled" : ""}>${escapeHtml(isPulling ? t("mdl_downloading") : t("mdl_download"))}</button>`
+              : `<span class="media-meta">${escapeHtml(m.provider || "external")}</span>`}
+        </div>
+      </article>`;
+    }).join("");
+
+    const extras = (hd.extra_installed || []).map((id) => {
+      const isMain = id === hd.main_model;
+      const isAux = id === hd.aux_model;
+      return `<div class="row-item">
+        <div><strong>${escapeHtml(id)}</strong> ${isMain ? `<span class="badge badge-accent">${escapeHtml(t("mdl_active_main"))}</span>` : ""} ${isAux ? `<span class="badge badge-run">${escapeHtml(t("mdl_active_aux"))}</span>` : ""}</div>
+        <div style="display:flex;gap:6px">
+          ${!isMain ? `<button type="button" class="btn" data-action="select-model" data-model="${escapeHtml(id)}" data-role="main">${escapeHtml(t("mdl_set_main"))}</button>` : ""}
+          ${!isAux ? `<button type="button" class="btn" data-action="select-model" data-model="${escapeHtml(id)}" data-role="aux">${escapeHtml(t("mdl_set_aux"))}</button>` : ""}
+          ${isOllama && !isMain && !isAux ? `<button type="button" class="btn btn-err" data-action="delete-model" data-model="${escapeHtml(id)}">${escapeHtml(t("mdl_delete"))}</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+
+    return `<div class="stack">
+      <div class="hw-banner">
+        <div><div class="hw-metric-label">${escapeHtml(t("hw_gpu"))}</div><div class="hw-metric-val">${escapeHtml(gpuName)}</div></div>
+        <div><div class="hw-metric-label">${escapeHtml(t("hw_vram"))}</div><div class="hw-metric-val">${escapeHtml(hw.effective_vram_gb || 0)} GB (${escapeHtml(hw.tier || "cpu")})</div></div>
+        <div><div class="hw-metric-label">${escapeHtml(t("hw_ram"))}</div><div class="hw-metric-val">${escapeHtml(hw.ram_gb || 0)} GB</div></div>
+        <div><div class="hw-metric-label">${escapeHtml(t("hw_disk"))}</div><div class="hw-metric-val">${escapeHtml(hw.disk_free_gb || 0)} GB</div></div>
+        <div><div class="hw-metric-label">${escapeHtml(t("hw_cpu"))}</div><div class="hw-metric-val">${escapeHtml(hw.cpu_count || 1)}</div></div>
+        <div style="display:flex;align-items:center;justify-content:flex-end"><button type="button" class="btn" data-action="refresh-hw">${escapeHtml(t("hw_refresh"))}</button></div>
+      </div>
+
+      ${!isOllama ? `<div class="panel"><div class="media-meta">${escapeHtml(t("mdl_openai_note"))}</div></div>` : ""}
+
+      <div class="rec-banner">
+        <div>
+          <div style="font-size:12px;color:var(--accent);font-weight:700">${escapeHtml(t("rec_title"))}</div>
+          <div style="font-size:14px;margin-top:3px">Main: <strong>${escapeHtml(rec.main || "—")}</strong> · Aux: <strong>${escapeHtml(rec.aux || "—")}</strong></div>
+        </div>
+        ${bothInstalled
+          ? `<button type="button" class="btn btn-ok" data-action="apply-rec-pair" data-main="${escapeHtml(rec.main)}" data-aux="${escapeHtml(rec.aux)}" data-missing="">${escapeHtml(t("rec_apply"))}</button>`
+          : isOllama
+            ? `<button type="button" class="btn btn-accent" data-action="apply-rec-pair" data-main="${escapeHtml(rec.main)}" data-aux="${escapeHtml(rec.aux)}" data-missing="${escapeHtml(missingPair.join(","))}">${escapeHtml(t("rec_download_apply"))}</button>`
+            : ""}
+      </div>
+
+      <div class="model-grid">${cardsHtml}</div>
+
+      ${isOllama ? `<div class="panel">
+        <h3 style="margin:0 0 8px">${escapeHtml(t("mdl_custom_title"))}</h3>
+        <form id="customPullForm" style="display:flex;gap:8px;flex-wrap:wrap">
+          <input name="model" class="input" style="max-width:340px" placeholder="e.g. gemma4:e4b" />
+          <button type="submit" class="btn btn-accent">${escapeHtml(t("mdl_download"))}</button>
+        </form>
+      </div>` : ""}
+
+      ${extras ? `<div class="panel">
+        <h3 style="margin:0 0 8px">${escapeHtml(t("mdl_extra_title"))}</h3>
+        <div class="stack">${extras}</div>
+      </div>` : ""}
+    </div>`;
+  }
+
   function renderMain() {
     updateHeader();
     updateLiveBar();
@@ -522,6 +689,7 @@
 
     if (state.tab === "library") main.innerHTML = renderLibrary();
     else if (state.tab === "queue") main.innerHTML = renderQueue();
+    else if (state.tab === "models") main.innerHTML = renderModels();
     else if (state.tab === "manual") main.innerHTML = renderManual();
     else main.innerHTML = renderSettings();
 
@@ -645,6 +813,36 @@
     state.tmStats = tm;
   }
 
+  async function loadHardware(refresh) {
+    const url = refresh ? "/api/v2/hardware?refresh=1" : "/api/v2/hardware";
+    state.hwData = await apiJson(url);
+    state.models = {
+      ...state.models,
+      health: state.hwData.health || state.models.health,
+      main_model: state.hwData.main_model || state.models.main_model,
+      aux_model: state.hwData.aux_model || state.models.aux_model,
+    };
+    (state.hwData.models || []).forEach((m) => {
+      if (m.pull) state.pulls[m.id] = m.pull;
+    });
+  }
+
+  function updatePullProgressDOM(msg) {
+    const model = msg.model;
+    if (!model) return;
+    const pct = Math.round(msg.progress || 0);
+    const box = document.querySelector(`[data-pull-box="${CSS.escape(model)}"]`);
+    if (box) {
+      box.classList.toggle("hidden", msg.status === "done" || msg.status === "error");
+      const fill = document.querySelector(`[data-pull-fill="${CSS.escape(model)}"]`);
+      const det = document.querySelector(`[data-pull-detail="${CSS.escape(model)}"]`);
+      const pctEl = document.querySelector(`[data-pull-pct="${CSS.escape(model)}"]`);
+      if (fill) fill.style.width = `${pct}%`;
+      if (det) det.textContent = msg.detail || msg.error || "";
+      if (pctEl) pctEl.textContent = `${pct}%`;
+    }
+  }
+
   async function refreshAll() {
     await Promise.all([loadLibrary().catch(() => {}), loadJobs().catch(() => {})]);
     renderMain();
@@ -680,6 +878,19 @@
             updateLiveBar();
             updateHeader();
           }
+        } else if (msg.type === "model_pull" && msg.model) {
+          state.pulls[msg.model] = msg;
+          if (state.tab === "models") {
+            updatePullProgressDOM(msg);
+          }
+          if (msg.status === "done" || msg.status === "error") {
+            if (msg.status === "error" && msg.error) showToast(msg.error);
+            if (msg.status === "done") showToast(`${msg.model}: ${t("mdl_installed")}`);
+            Promise.all([loadMeta().catch(() => {}), state.tab === "models" ? loadHardware(false).catch(() => {}) : Promise.resolve()]).then(() => {
+              updateHeader();
+              if (state.tab === "models") renderMain();
+            });
+          }
         } else if (msg.type === "job_error" || msg.type === "draft_accepted" || msg.type === "job_cancelled") {
           if (state.tab === "settings" || state.tab === "manual") {
             Promise.all([loadLibrary().catch(() => {}), loadJobs().catch(() => {})]).then(() => {
@@ -700,6 +911,7 @@
     if (tabBtn) {
       state.tab = tabBtn.dataset.tab;
       if (state.tab === "settings" || state.tab === "manual") await loadMeta();
+      if (state.tab === "models") await loadHardware(false).catch((err) => showToast(err.message));
       await refreshAll();
       return;
     }
@@ -781,6 +993,76 @@
     } else if (action === "retry-job") {
       await apiJson(`/api/v2/jobs/${Number(act.dataset.id)}/retry`, { method: "POST" }).catch((err) => showToast(err.message));
       await refreshAll();
+    } else if (action === "refresh-hw") {
+      await loadHardware(true).catch((err) => showToast(err.message));
+      renderMain();
+    } else if (action === "pull-model") {
+      const model = act.dataset.model;
+      try {
+        await apiJson("/api/v2/models/pull", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        state.pulls[model] = { model, status: "queued", progress: 0, detail: "Queued" };
+        showToast(`${model}: ${t("mdl_downloading")}`);
+        renderMain();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "apply-rec-pair") {
+      const main = act.dataset.main;
+      const aux = act.dataset.aux;
+      const missing = (act.dataset.missing || "").split(",").filter(Boolean);
+      try {
+        if (missing.length) {
+          await apiJson("/api/v2/models/pull", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ models: [main, aux].filter((x, i, a) => x && a.indexOf(x) === i), apply_pair: true }),
+          });
+          showToast(t("mdl_downloading"));
+        } else {
+          await apiJson("/api/v2/models/select", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ main_model: main, aux_model: aux }),
+          });
+          showToast(t("saved"));
+          await loadHardware(false);
+        }
+        renderMain();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "select-model") {
+      try {
+        await apiJson("/api/v2/models/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: act.dataset.model, role: act.dataset.role }),
+        });
+        showToast(t("saved"));
+        await Promise.all([loadMeta(), loadHardware(false)]);
+        renderMain();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (action === "delete-model") {
+      const model = act.dataset.model;
+      if (!window.confirm(`${t("mdl_confirm_del")}\n${model}`)) return;
+      try {
+        await apiJson("/api/v2/models/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        showToast(`Deleted: ${model}`);
+        await Promise.all([loadMeta(), loadHardware(false)]);
+        renderMain();
+      } catch (err) {
+        showToast(err.message);
+      }
     } else if (action === "del-term") {
       const key = act.dataset.key;
       const src = act.dataset.src;
@@ -876,7 +1158,24 @@
   });
 
   document.addEventListener("submit", async (e) => {
-    if (e.target.id === "glossaryForm") {
+    if (e.target.id === "customPullForm") {
+      e.preventDefault();
+      const model = (e.target.model.value || "").trim();
+      if (!model) return;
+      try {
+        await apiJson("/api/v2/models/pull", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        e.target.model.value = "";
+        showToast(`${model}: ${t("mdl_downloading")}`);
+        await loadHardware(false).catch(() => {});
+        renderMain();
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (e.target.id === "glossaryForm") {
       e.preventDefault();
       const key = e.target.dataset.key;
       const src = e.target.src.value.trim();

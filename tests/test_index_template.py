@@ -28,6 +28,7 @@ class TestIndexTemplate:
         assert 'id="detailDrawer"' in html
         assert 'data-tab="library"' in html
         assert 'data-tab="queue"' in html
+        assert 'data-tab="models"' in html
         assert 'data-tab="manual"' in html
         assert 'data-tab="settings"' in html
 

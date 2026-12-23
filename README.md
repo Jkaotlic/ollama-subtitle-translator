@@ -3,7 +3,7 @@
 [![CI](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Jkaotlic/ollama-subtitle-translator?label=download)](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![Tests](https://img.shields.io/badge/tests-251%20passed-34d399)
+![Tests](https://img.shields.io/badge/tests-265%20passed-34d399)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **Русский** · [English](README.en.md)
@@ -16,14 +16,10 @@
 
 Не нужно ставить Python, FFmpeg или возиться с консолью:
 
-1. Скачайте **`SubForge-Setup-v2.0.0-win64.exe`** со страницы [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
+1. Скачайте **`SubForge-Setup-win64.exe`** (последняя версия — `v2.1.0`) со страницы [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
 2. Запустите установщик — ставится в `%LOCALAPPDATA%\Programs\SubForge`, **права администратора не требуются**, Python и FFmpeg/FFprobe уже внутри. По желанию можно включить ярлык на рабочем столе и автозапуск при входе в Windows.
-3. Установите [Ollama](https://ollama.com/download) и скачайте модели (для видеокарты **12 ГБ VRAM** оптимальна связка ниже):
-   ```powershell
-   ollama pull gemma4:12b
-   ollama pull qwen3.5:9b
-   ```
-4. SubForge откроется сам на **`http://127.0.0.1:5055`** — укажите папки с фильмами/сериалами во вкладке **Настройки** и нажмите **Сканировать**!
+3. Установите [Ollama](https://ollama.com/download) — модели скачивать в консоли не обязательно!
+4. SubForge откроется сам на **`http://127.0.0.1:5055`**: откройте вкладку **Модели**, приложение само определит вашу видеокарту/VRAM/ОЗУ и предложит оптимальную связку `Main + Aux` с кнопкой **«Скачать и применить»**.
 
 > Для **macOS (ARM64)**, **Linux (x64)** и портативной **Windows** на странице [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest) есть готовые архивы с `SHA256SUMS.txt`.
 
@@ -47,7 +43,8 @@
     4. Проверка скорости чтения (CPS) и нормализация тегов/типографики (`<i>`, тире, пробелы).
   - При высоком % непереведённых строк (>20%) или сдвиге выравнивания пишет `<stem>.ru.srt.draft` (`needs_review`) и не отправляет брак в Emby.
   - При `Upgrade` и ручном перепереводе делает бэкап `.bak` и обходит чтение Translation Memory.
-- **Новый интерфейс «Кинозал»:** тёмная кино-палитра, вкладки `Библиотека` / `Очередь` / `Вручную` / `Настройки`, прокси постеров через бэкенд, плавающая полоса активного перевода с живым SSE-логом, шторка деталей с редактируемым глоссарием и примерами `EN → RU`, переключатель `RU / EN`.
+- **Встроенный советчик железа и менеджер моделей (`Модели`):** автоматически определяет GPU/VRAM (NVIDIA, Apple Silicon unified memory, AMD/Intel, CPU-only), ОЗУ и свободный диск, помечает модели (`Идеально` / `Подойдёт` / `Впритык` / `Мало VRAM`), скачивает их прямо в браузере с живым прогресс-баром, переключает `Main` / `Aux` в 1 клик и безопасно удаляет неиспользуемые.
+- **Новый интерфейс «Кинозал»:** тёмная кино-палитра, вкладки `Библиотека` / `Очередь` / `Модели` / `Вручную` / `Настройки`, прокси постеров через бэкенд, плавающая полоса активного перевода с живым SSE-логом, шторка деталей с редактируемым глоссарием и примерами `EN → RU`, переключатель `RU / EN`.
 - **Уведомления:** автоматическое обновление Emby (`/Library/Media/Updated`) и опциональный Telegram Bot API.
 
 ---

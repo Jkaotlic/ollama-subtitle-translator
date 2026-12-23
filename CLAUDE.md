@@ -6,7 +6,8 @@ Automated `*arr` + manual subtitle translation service using local LLMs (Ollama 
 ## Module Layout
 - `subforge/config.py` — `AppConfig` (includes `use_context_analysis`, `use_polish_pass`, `translation_style` in `natural|uncensored|neutral`), `validate_integration_url()` (SSRF guard allowing loopback/RFC1918), `validate_path_in_roots()` (Windows case/junction-safe), `mask_secrets()`, atomic `save_config()`.
 - `subforge/db.py` — `StateStore` (SQLite `WAL`, `canonical_path` unique dedup, automatic migration, atomic `enqueue_job()`, per-root seeding, multi-hop `series_aliases`, case-insensitive `merge_auto_glossary()`).
-- `subforge/providers.py` — `LLMProvider`, `OllamaProvider` (`think: False` + 400 fallback, selective `keep_alive: 0`, `allow_redirects=False`), `OpenAICompatProvider`, `MODEL_PRESETS`, `create_provider()`.
+- `subforge/hardware.py` — `detect_hardware()` (NVIDIA/Apple Silicon/AMD/Intel/CPU, RAM, disk), `evaluate_models()` (tier recommendations & fit badges), `validate_model_name()`.
+- `subforge/providers.py` — `LLMProvider`, `OllamaProvider` (`think: False` + 400 fallback, selective `keep_alive: 0`, `pull()`/`delete()`), `OpenAICompatProvider`, `MODEL_PRESETS` (incl. `qwen3:4b` for 4–6 GB / CPU), `create_provider()`.
 - `subforge/media_probe.py` — `normalize_lang()` (BCP-47), strict `scan_sidecars()`, `evaluate_media_file()`.
 - `subforge/integrations.py` — `map_path()`, `RadarrClient` (`get_movie_metadata`), `SonarrClient` (`get_series_metadata`), `build_media_context()`, `EmbyClient`, `TelegramNotifier`.
 - `subforge/library.py` — `LibraryScanner` (disk-first over typed `media_roots`, `*arr` enrichment, canonical series glossary keys, per-root initial seeding).

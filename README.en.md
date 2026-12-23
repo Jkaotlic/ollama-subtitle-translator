@@ -3,7 +3,7 @@
 [![CI](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/Jkaotlic/ollama-subtitle-translator/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Jkaotlic/ollama-subtitle-translator?label=download)](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![Tests](https://img.shields.io/badge/tests-251%20passed-34d399)
+![Tests](https://img.shields.io/badge/tests-265%20passed-34d399)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 [Русский](README.md) · **English**
@@ -16,14 +16,10 @@ Local automated subtitle translator for media libraries (**Radarr / Sonarr / Emb
 
 No Python, FFmpeg, or command-line setup needed:
 
-1. Download **`SubForge-Setup-v2.0.0-win64.exe`** from [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
+1. Download **`SubForge-Setup-win64.exe`** (latest: `v2.1.0`) from [Releases](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
 2. Run the installer — installs into `%LOCALAPPDATA%\Programs\SubForge` with **no admin rights required**. Python and FFmpeg/FFprobe are bundled. Optionally enable Desktop shortcut and Start on login.
-3. Install [Ollama](https://ollama.com/download) and pull the recommended **12 GB VRAM** pair:
-   ```powershell
-   ollama pull gemma4:12b
-   ollama pull qwen3.5:9b
-   ```
-4. SubForge opens automatically at **`http://127.0.0.1:5055`** — add your movie/TV folders in **Settings** and click **Scan**!
+3. Install [Ollama](https://ollama.com/download) — no CLI commands needed to download models!
+4. SubForge opens automatically at **`http://127.0.0.1:5055`**: open the **Models** tab to auto-detect your GPU/VRAM/RAM and click **Download & apply** for the recommended `Main + Aux` pair.
 
 > Portable archives for **macOS (ARM64)**, **Linux (x64)**, and **Windows** (with `SHA256SUMS.txt`) are also attached to every [Release](https://github.com/Jkaotlic/ollama-subtitle-translator/releases/latest).
 
@@ -47,7 +43,8 @@ No Python, FFmpeg, or command-line setup needed:
     4. Reading-speed (CPS) shortening and deterministic tag/typography cleanup.
   - Severe QE failure (>20% untranslated or alignment mismatch) writes `<stem>.ru.srt.draft` (`needs_review`) and holds back Emby sync.
   - Forced re-translate and upgrades keep a `.bak` backup and bypass Translation Memory reads.
-- **Option A "Kinozal" Web UI:** zero Node build step, modular `templates/index.html` + `static/styles.css` + `static/app.js`, backend poster proxy, floating bottom live SSE bar, series glossary drawer, RU/EN toggle.
+- **Built-in Hardware Advisor & Model Manager (`Models` tab):** detects GPU/VRAM (NVIDIA, Apple Silicon unified memory, AMD/Intel, CPU-only), RAM, and disk free space; scores each model (`Optimal` / `Fits` / `Tight` / `Too big`); pulls models in-app with live SSE progress; switches `Main` / `Aux` in 1 click; safely deletes unused models.
+- **Option A "Kinozal" Web UI:** zero Node build step, modular `templates/index.html` + `static/styles.css` + `static/app.js`, tabs `Library` / `Queue` / `Models` / `Manual` / `Settings`, backend poster proxy, floating bottom live SSE bar, series glossary drawer, RU/EN toggle.
 - **Notifications:** Emby (`/Library/Media/Updated`) and optional Telegram Bot API alerts.
 
 ---
